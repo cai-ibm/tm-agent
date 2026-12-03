@@ -393,3 +393,56 @@ nic4 + nic5 → bond0 (active-backup, miimon 100, primary nic4) → vmbr0 (192.1
 активацией на чтение (`lvchange -ay -K data/<lv>`) либо по `dmsetup status` каждого тома
 (поле mapped-секторов) и по `dmsetup status data-thin-tpool` (блоки 256 КиБ).
 
+## 01.12.2026 — PegaProx в CT 200
+
+Развёрнут **PegaProx 1.5.1** (AGPL-3.0, отдельный сервис, не плагин PVE) — веб-морда над несколькими кластерами
+Proxmox VE / XCP-ng.
+
+| Параметр | Значение |
+|---|---|
+| CT | **200 `pegaprox`**, Debian 13, unprivileged, `onboot 1` |
+| Ресурсы | 4 cores, 4 ГБ RAM, 16 ГБ диск на **`local-lvm` (LD1, RAID1 SATA SSD, `/dev/sda3`)** |
+| Сеть | **192.168.40.110/24**, gw 192.168.40.254, DNS 192.168.40.28, домен ca-ibm.org |
+| Порты | 5000 (веб/HTTPS), 5001 (VNC), 5002 (SSH); `http://…:5000` → 301 на https |
+| Установка | официальный `deploy.sh` (тег `v1.5.1`), `/opt/PegaProx`, systemd-юнит `pegaprox`, venv |
+| Ключ | `/etc/pegaprox/secret.key` (0640 root:pegaprox), БД шифруется SQLCipher |
+| Сертификат | самоподписанный, `CN=PegaProx` без SAN → браузер ругается на любой адрес |
+
+Проверено: `systemctl is-enabled/active pegaprox` = enabled/active, HTTPS 200, порты слушают, RAM ~180 МБ,
+`/` 1.5 ГБ из 16, `unprivileged 1`, `features nesting=1,keyctl=1`. Лог установки — `/root/pegaprox-install.log` на хосте.
+
+**Осталось:** создать админа в мастере первого запуска (`https://192.168.40.110:5000`) — пароль задаёт человек,
+дефолтных кредов нет; добавить кластер (API-токен или `root@pam`); DNS-запись `pegaprox` → .110; PRTG.
+
+## 03.12.2026 — замена диска 2I:2:1 и восстановление после серии перезагрузок
+
+**Замена:** диск в слоте `2I:2:1` (Z1Z879KM…, 53 non-medium, PHY `Unknown`) заменён на новый 3 ТБ SAS.
+Контроллер подхватил автоматически — IML `1778-Slot 3 Drive Array resuming Automatic Data Recovery (Rebuild)`.
+Ребилд идёт, на 18:40 — `Recovering, 59.64%`.
+
+**Отказ №1 — загрузка в emergency.** После замены хост несколько раз падал в emergency mode:
+`Activation of logical volume data/thin is prohibited while data/thin_tpool (thin_tmeta) is active` →
+`0 logical volume(s) in volume group "data" now active` → `/srv/s3` не смонтировался →
+`local-fs.target` failed. Причина: udev активировал внутренние устройства пула, а сам пул LVM не поднял;
+состояние залипло в LVM (в `dmsetup ls` устройств `data-*` уже не было, поэтому `dmsetup remove` бесполезен).
+Лечение: `vgchange -an data` → `vgchange -ay --noudevsync data` (без `--noudevsync` висит на udev).
+Активация отдельных томов: `lvchange -ay --noudevsync data/<lv>`.
+
+**Отказ №2 — сети нет.** `bond0` в `NO-CARRIER`, `Cannot find device 'nic5'`. Имена портов 40G-карты
+съехали: было `nic4`/`nic5`, стало `eno49` (порт 1, линк есть) и `nic4` (порт 2, линка нет) — оба на одной
+PCI-функции `0000:04:00.0` (ConnectX-3 Pro). Плюс `nic4` остался административно опущен.
+Быстрый возврат: `ip link set eno49 up` → `ip link set eno49 master vmbr0` (MAC моста не изменился).
+
+**Постоянные фиксы:**
+- `/etc/systemd/system/lvm-data-activate.service` — активирует VG `data` (`vgchange -an` + `-ay --noudevsync`)
+  до `pve-guests.service`, если пул не активен; при активном пуле — no-op;
+- `/etc/fstab`: `/srv/s3` теперь с `nofail` — отсутствующий том больше не валит `local-fs.target`;
+- `/etc/network/interfaces` переписан на `bridge-ports eno49` (bond убран, резерв потерян до ремонта
+  второго порта); применено скриптом `/root/net-fix.sh` с автооткатом, бэкап `interfaces.bak.1796304834`.
+
+**Итог 18:45:** ВМ 102 `running` (RDP 192.168.40.5:3389 отвечает), ВМ 110 `running`, `/srv/s3` смонтирован
+(XFS, 40 ГБ занято), пул 28.5%, сеть через `eno49`, ребилд LD2 59.6%.
+
+**Осталось:** проверить кабель/модуль второго 40G-порта (без него нет резервирования сети) и дождаться
+окончания ребилда; проверить, что после следующей перезагрузки LVM поднимается сама (юнит обходчика).
+
