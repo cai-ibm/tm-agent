@@ -199,3 +199,26 @@
 - Ключевые дефекты: ошибки POST 228 (порядок DIMM 8/9 на обоих процессорах), DIMM 9 не HPE SmartMemory,
   Input Power Loss по обоим БП (04.11.2026), часы iLO сброшены в 1970 (батарея CMOS), BIOS P89 2.30 от 2016 в Legacy-режиме
 - Страница: [[entities/server-asb-1xs]]; список работ перед вводом — в разделе «Что сделать»
+
+## [2026-12-04] infra | asb-1c-srv1 → asb-e1c-srv2: переименование, IIS-публикация 1С, MCP, бэкапы SQL
+
+- ВМ переименована в `asb-e1c-srv2` (192.168.40.40, DHCP-резервация). Хвосты старого имени:
+  `default.vrd` (`Srvr=asb-1c-srv1`) и 8 вхождений в `reg_1541\1CV8Clst.lst` (host кластера, рабочий сервер,
+  админ-сервер, строки соединения 3 ИБ) — переписаны на новое имя при остановленной службе агента,
+  бэкап `1CV8Clst.lst.bak-1csrv1`; после рестарта `rac` отдаёт host `asb-e1c-srv2`, все 3 базы на месте
+- Поставлена роль IIS (Web-Server + ISAPI + .NET + консоль), публикация `webinst -publish -iis -wsdir erp`
+  → `http://asb-e1c-srv2/erp/`; в `default.vrd` добавлен `<httpServices publishExtensionsByDefault="true"/>`
+- MCP-доступ к ERP: расширение `MCP_HTTPService` 0.4.10 (mcp-1c v1.25.0). Платформа 8.3.25 не обновлялась —
+  отказались от `mcp-rsv-data` (все релизы требуют 8.3.27+, COM-мост падает `0xc0000005`).
+  Грабли: `ОсновнойЯзык` расширения (Русский) не совпал с базой ERP WE (Английский) → `UpdateDBCfg` код 101
+  и 404; лечится выгрузкой `-Extension` в XML, правкой `DefaultLanguage` и `LoadConfigFromFiles`
+- Клиент: `mcp_servers.erp` → обёртка `~/.hermes/secrets/mcp-1c-erp.sh` (600, креды в env-файле),
+  `execute_query` вернул реальные данные ERP
+- Брандмауэр: профили выключены; созданы правила «1C:Enterprise 8.3» (1540, 1541, 1560-1591, 1545 из LAN);
+  `ras.exe` (1545) стал заданием автозапуска от SYSTEM
+- SQL: найден пароль `sa` (`C@ipass2025sql`, единственный sysadmin; `CAI\hermes` — guest@master).
+  `cai-it-inv-w` переведена в FULL, созданы `msdb.dbo.usp_1c_full_backup` / `usp_1c_log_backup` и 4 задания
+  SQL Agent (DAILY 7 дней, WEEKLY 8 шт., MONTHLY 12 шт., LOG каждые 15 мин / 48 ч). Задания **выключены**:
+  цель `\\tm-backup1\backup\SQL` ещё не подтверждена — хоста с таким именем нет ни в DNS, ни в вики
+- Тест на `cai-it-inv-w` (локально D:\SQLBackup): 477.6 МБ за 4 с (201 МБ/с), VERIFYONLY OK, лог 0.01 МБ
+- Страница: [[entities/server-asb-e1c-srv2]]

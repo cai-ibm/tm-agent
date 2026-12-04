@@ -21,6 +21,7 @@
 - [[entities/server-asb-0cj]] — Сервер виртуализации asb-0cj
 - [[entities/server-asb-1xs]] — HPE ProLiant DL380 Gen9 (192.168.40.107): инвентаризация нового сервера, iLO 4
 - [[entities/server-asb-dc2]] — Контроллер домена ASB-DC2 (192.168.40.2): AD DS/DNS/GC + резерв принт-сервера
+- [[entities/server-asb-e1c-srv2]] — 1С:ERP + MS SQL (192.168.40.40, бывший asb-1c-srv1): кластер, IIS-публикация, MCP, бэкапы SQL на шару
 - [[entities/server-asb-timelapse]] — Timelapse-сервер asb-timelapse (Debian)
 - [[entities/192-168-20-253-asb-prtsrv]] — Принт-сервер ASB-PRTSRV (192.168.20.253): 66 очередей печати
 - [[entities/asb-timelapse-cloud-stream]] — Поток с камеры Uniview через EZCloud: почему серверу недоступен
