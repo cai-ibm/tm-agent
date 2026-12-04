@@ -29,7 +29,8 @@ confidence: high
 - **Инстанс**: MSSQLSERVER, служба под `NT Service\MSSQLSERVER`
 - **SQL Agent**: Running, автозапуск
 - **sysadmin**: `sa` / `C@ipass2025sql`. Доменные админы и SYSTEM прав не имеют
-- **Для Veeam**: логин `veeam_bak`, роль `sysadmin` (создан 04.12.2026 под Application Backup Policy).
+- **Для Veeam**: рабочий вариант — доменный `CAIeeam` (под ним ходит плагин на сервере; службы Veeam тут LocalSystem,
+  учётку передаёт консоль BP-EU). Альтернатива — SQL-логин `veeam_bak` (тоже sysadmin, создан 04.12.2026).
   Пароль — в Vaultwarden, запись «SQL asb-e1c-srv2 / veeam_bak». В визарде Veeam на шаге Credentials
   нужна галка «Use SQL Server authentication»
 - Смешанная аутентификация включена (`IsIntegratedSecurityOnly = 0`), SQL 2022 `16.0.4325.4`
