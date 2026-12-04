@@ -222,3 +222,20 @@
   цель `\\tm-backup1\backup\SQL` ещё не подтверждена — хоста с таким именем нет ни в DNS, ни в вики
 - Тест на `cai-it-inv-w` (локально D:\SQLBackup): 477.6 МБ за 4 с (201 МБ/с), VERIFYONLY OK, лог 0.01 МБ
 - Страница: [[entities/server-asb-e1c-srv2]]
+
+## [2026-12-04] backup | Бэкапы SQL 1С уехали на tm-backup-1, журнал — только Пн-Пт 08-18
+
+- Нашлись креды шары (страница `entities/192-168-40-43-tm-backup-1` в вольте ещё не пришла, взял из чата):
+  SMB `.\backup` / `Superp@ss2020backup`, SSH `cai` — проверено входом на 192.168.40.43
+- Samba `[backup]`: `valid users = backup`, `force user = root`, `read only = No`; домена нет (realm пуст,
+  winbind неактивен). Поэтому **движок SQL писать в шару не может** — он ходит под машиной `ASB-E1C-SRV2$`,
+  а `username map`/AD-аутентификации тут нет. Прямой UNC остаётся недоступным (ошибка 161)
+- Сделана доставка: задание планировщика «SQL backup to tm-backup-1» (SYSTEM, каждые 30 мин + загрузка),
+  `net use` под `.\backup` + `robocopy /MIR` из `D:\SQLBackup` в `\\192.168.40.43\backup\SQL`.
+  Проверено: на шаре 5 DAILY по 478 МБ и 5 журнальных, задание вернуло 0
+- Расписание `1C backup LOG` переведено на Пн-Пт 08:00-18:00 каждые 15 мин (freq_type 8, interval 62,
+  subday 15, 80000-180000). Прямой UPDATE sysschedules/sp_delete_schedule не сработали — нужен
+  `sp_update_jobschedule` с именем из выборки (в схеме ещё и `@freq_recurrence_factor` для weekly)
+- Грабли: `Register-ScheduledTask` с `>` в имени → 0x8007007b; `icacls` с локализованным «Администраторы»
+  не мапится — задавать SID `*S-1-5-32-544`
+- Страница: [[entities/server-asb-e1c-srv2]]

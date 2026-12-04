@@ -63,13 +63,21 @@ confidence: high
 - **Правила**: DAILY 7 дней · WEEKLY 8 шт. (вс) · MONTHLY 12 шт. (1-е число) · LOG каждые 15 мин, 48 ч
 - **Задания SQL Agent** — включены 04.12.2026, работают, прогоны `run_status = 1`:
   `1C backup DAILY` (23:00), `1C backup WEEKLY` (вс 23:30), `1C backup MONTHLY` (1-е 23:45), `1C backup LOG` (каждые 15 мин)
-- **Сейчас пишут локально в `D:\SQLBackup`**, потому что шара `\\tm-backup-1\backup` не пускает:
-  Samba отдаёт нас как guest, Windows отвечает `system error 1272` (блокировка гостевого доступа),
-  а `BACKUP` пишет от службы MSSQL (`ASB-E1C-SRV2$`), поэтому mapped drive и пароль в шаге не помогают.
-  Переключение на шару — один `sp_update_jobstep` на задание, когда Samba будет принимать эту учётку
+- **Схема доставки:** SQL пишет в `D:\SQLBackup` (движок ходит под `ASB-E1C-SRV2$`, а Samba на tm-backup-1
+  знает только локального `backup` → напрямую в шару писать не может), затем задание планировщика
+  **«SQL backup to tm-backup-1»** (SYSTEM, каждые 30 минут + при загрузке) выполняет
+  `net use \\192.168.40.43\backup /user:.\backup` + `robocopy D:\SQLBackup \\192.168.40.43\backup\SQL /MIR`
+  и отключает сессию. Скрипт `C:\sql-backup\push-sqlbackup.ps1`, учётка в `C:\sql-backup\nas.cred`
+  (ACL: только SYSTEM и Администраторы), лог `C:\sql-backup\push.log`
+- **Проверено 04.12.2026:** на шаре `\\tm-backup-1\backup\SQL\cai-it-inv-w\{DAILY,LOG}` лежат копии
+  (5 DAILY по 478 МБ + 5 журнальных), robocopy exit=3, задание вернуло 0
+- **Расписание журнальных копий — только Пн-Пт 08:00-18:00, каждые 15 минут** (по просьбе).
+  Следствие: вне окна журнал не усекается и растёт; для ERP 24 ГБ это надо держать в голове
 - **Грабли SQL Agent:** прямой `UPDATE msdb.dbo.sysjobsteps` агент не видит (кеш) — только `sp_update_jobstep`;
   `@on_success_action = 3` означает «перейти к шагу 2», из-за чего задание падает с
   «JobManager попытался выполнить несуществующий шаг (2)» даже при успешном бэкапе. Нужен `1`.
+  Имя задания не может содержать `>` (ошибка 0x8007007b) — «SQL backup -> …» не регистрируется
+- Скрипты развёртывания: `~/sql-backup/{install-procs.sql,create-jobs.sql}` на хосте агента
 - **Тест на `cai-it-inv-w`** (D:\SQLBackup): полная 477.6 МБ за 4 с (201 МБ/с), `RESTORE VERIFYONLY` OK,
   журнальная 0.01 МБ, ротация сработала
 - **Права**: писать на шару будет компьютерная учётка `ASB-E1C-SRV2$` (SQL под NT Service)
