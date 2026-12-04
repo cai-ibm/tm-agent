@@ -61,8 +61,15 @@ confidence: high
 - **Процедуры** в `msdb`: `usp_1c_full_backup (@db, @mode, @root)`, `usp_1c_log_backup (@db, @root, @keephours)`
 - **Цель**: `\\tm-backup1\backup\SQL\<база>\{DAILY|WEEKLY|MONTHLY|LOG}` (адрес шары уточняется)
 - **Правила**: DAILY 7 дней · WEEKLY 8 шт. (вс) · MONTHLY 12 шт. (1-е число) · LOG каждые 15 мин, 48 ч
-- **Задания SQL Agent** (созданы 04.12.2026, пока **выключены** — ждут доступа к шаре):
+- **Задания SQL Agent** — включены 04.12.2026, работают, прогоны `run_status = 1`:
   `1C backup DAILY` (23:00), `1C backup WEEKLY` (вс 23:30), `1C backup MONTHLY` (1-е 23:45), `1C backup LOG` (каждые 15 мин)
+- **Сейчас пишут локально в `D:\SQLBackup`**, потому что шара `\\tm-backup-1\backup` не пускает:
+  Samba отдаёт нас как guest, Windows отвечает `system error 1272` (блокировка гостевого доступа),
+  а `BACKUP` пишет от службы MSSQL (`ASB-E1C-SRV2$`), поэтому mapped drive и пароль в шаге не помогают.
+  Переключение на шару — один `sp_update_jobstep` на задание, когда Samba будет принимать эту учётку
+- **Грабли SQL Agent:** прямой `UPDATE msdb.dbo.sysjobsteps` агент не видит (кеш) — только `sp_update_jobstep`;
+  `@on_success_action = 3` означает «перейти к шагу 2», из-за чего задание падает с
+  «JobManager попытался выполнить несуществующий шаг (2)» даже при успешном бэкапе. Нужен `1`.
 - **Тест на `cai-it-inv-w`** (D:\SQLBackup): полная 477.6 МБ за 4 с (201 МБ/с), `RESTORE VERIFYONLY` OK,
   журнальная 0.01 МБ, ротация сработала
 - **Права**: писать на шару будет компьютерная учётка `ASB-E1C-SRV2$` (SQL под NT Service)
