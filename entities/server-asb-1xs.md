@@ -352,6 +352,9 @@ nic4 + nic5 → bond0 (active-backup, miimon 100, primary nic4) → vmbr0 (192.1
 
 Задача Hermes: **`01fb059b9123`** — «asb-1xs — диски (SMART), изменения», `no_agent`, доставка в
 `telegram:6959133434`, снимок состояния в `~/.hermes/state/asb1xs_disks.json`.
+История по каждому диску с датами (включая снятый 03.12.2026) — заметка [[asb-1xs-disks]],
+пересобирается тем же скриптом при каждом прогоне.
+
 Скрипт: `~/.hermes/scripts/asb1xs_disk_daily.py` — снимает SMART всех 12 дисков через
 `smartctl -d cciss,N /dev/sda` плюс статусы LD/PD через `ssacli`, сравнивает со снимком и **молчит,
 если изменений нет** (watchdog). Алерты: рост grown defects (любой), non-medium +5 и более, смена health,
