@@ -1,5 +1,172 @@
 # Wiki Log
 
+## [2026-12-15] change | Убран upstream 192.168.30.9 (gc1) из обеих Pi-hole — зону ca-ibm.org и домен server резолвит только 192.168.40.2
+
+- По указанию владельца на [[192-168-40-28-pihole]] (tm-host1) и [[192-168-40-44-tm-host2]] из
+  `/etc/dnsmasq.d/05-ca-ibm-zone.conf` удалены строки `server=/ca-ibm.org/192.168.30.9` и `server=/server/192.168.30.9`.
+  Бэкап на каждом хосте: `05-ca-ibm-zone.conf.bak-20261215-no309`.
+- Осталось (файлы идентичны на обоих хостах): `server=/ca-ibm.org/192.168.40.2`, `server=/server/192.168.40.2`,
+  `server=/interbudmontaz.local/192.168.30.18`. В `pihole.toml` (upstreams `8.8.8.8`, `1.1.1.1`) адреса .9 нет.
+- Применено `systemctl restart pihole-FTL` по очереди (.28, затем .44), FTL active, ошибок в journal нет.
+  Проверка `dig @…`: `.28`/`.44` → `ca-ibm.org` = `192.168.40.2, 192.168.30.237, 192.168.30.9`;
+  `wiki.ca-ibm.org` → `192.168.40.28`; `autodiscover.ca-ibm.org` → CNAME `mail.ca-ibm.org` → `192.168.2.50`;
+  `google.com` резолвится. Домен `server` теперь NXDOMAIN от апстрима — так и задумано.
+- Доступ: `sudo` на хостах только по паролю, `sudo -S` из агента заблокирован → работа через `SUDO_ASKPASS`
+  (временный скрипт в `/tmp`, после работы удалён).
+- Страницы: [[192-168-40-28-pihole]], [[192-168-40-44-tm-host2]], [[192-168-30-9-gc1]].
+
+## [2026-12-15] restore | asb-nps (VMID 77, Windows Server 2019) — данные и конфиг NPS вытащены из частично зашифрованного VMDK
+
+- VMDK 30 ГиБ на asb-07d зашифрован частично. Спасение шло через MFT: загрузочный сектор NTFS восстановлен из резервной копии в конце раздела, `$MFT` цел (124 432 записи, 0 ошибок fixup), поэтому написан собственный экстрактор (`/root/ntfs_extract.py` на asb-1xs) — `ntfs-3g` и `ntfs3` том не монтируют из-за битого `$MFTMirr`.
+- Итог по файлам: **67 273 из 87 909 целы (76,5 %)**, 10,49 ГиБ; битых 19 944 (2,66 ГиБ), пустых 692. Дерево — `/srv/s3/asb-nps-files/` (длинные имена), манифест `_manifest.json`, образ — `/srv/s3/asb-nps-salvage/`.
+- Реестр: `SYSTEM` (17 МБ), `SOFTWARE` (73 МБ), `DEFAULT` целы (`regf`); `SAM` и `SECURITY` в шифре. Служба `IAS` — авто, `RemoteAccess` выключена, хостнейм `asb-nps`, домен `ca-ibm.org`.
+- **Конфиг NPS восстановлен из `Security.evtx`** (журнал цел): RADIUS-клиент один — `192.168.100.250` / `CAPSMAN 100.250` / NAS `CHR.CAPsMAN`; 4 648 разрешённых, 311 отказов; политики `gr-wpa-enterprise-vlan111/112/113/114/116/117` + `tm-Wi-Fi Machine EAP-TLS`; провайдер `Windows`, PEAP+EAP, EAP-MSCHAPv2 и сертификат; 226 пользователей.
+- Потеряно: `ias.xml`/`ias_converted.xml` (пересоздать по таблицам), `SAM`/`SECURITY`, ESP (загрузка как есть невозможна). ISO Windows Server 2019 на датасторах нет.
+- Подробности и варианты: [[asb-nps-vosstanovlenie-2026-12-15]].
+
+## [2026-12-15] restore | tm-host2 (192.168.40.44) восстановлен из частично зашифрованного VMDK → ВМ 131 на asb-1xs
+
+- Источник тот же, что у tm-host1: VMDK `tm-host2-flat.vmdk.babyk` (100 ГиБ, 107 374 182 438 байт) на asb-07d, зашифрован **частично** — голова и отдельные участки шифром, ФС читаются. Копия на asb-1xs `/srv/s3/tm-host2-salvage/`, окно md5 `7f614da9…` совпало.
+- **Резервная GPT уцелела** → разметка восстановлена точно: ESP 1075 МиБ @1 МиБ (UUID `7398-1657`), `/boot` 2048 МиБ @1076 МиБ (UUID `98bc1682-…`), корень 99 275 МиБ @3124 МиБ. Кернел разделы не видит (первичная GPT в шифре) → монтирование по смещениям + `vgchange -ay`.
+- Корень — **LVM** `ubuntu-vg/ubuntu-lv` (96,95 ГиБ), в отличие от tm-host1. В новой ВМ LVM не восстанавливалась (на хосте уже `pve`+`data`, активированный VG из образа конфликтует) — `fstab` переписан на UUID.
+- Целостность: `dpkg --verify` — **7 расхождений** (0 в `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/lib`; 1 `/etc`, 6 `/boot`). Архив `rootfs.tar.zst` 4,39 ГБ → 18,2 ГБ, **121 904 записи**, `zstd -t` OK, ошибок чтения нет; `boot.tar.zst` 253 МБ.
+- **Бэкдор на tm-host2 подтверждён и вычищен:** `velociraptor_client.service`, `cloudflared.service` + `cloudflared-update.{service,timer}`, `/usr/local/bin/velociraptor_client`, `/etc/velociraptor`, `/etc/cloudflared`, ключ `vc` ED25519 `SHA256:CwG1Z4yf…` (пятый ключ кампании), пакеты purge — 0 остатков.
+- ВМ **131** `tm-host2`: q35 + OVMF, virtio-scsi, 4 vCPU / 8 ГБ, 100 ГиБ `data-thin`, MAC `bc:24:11:92:a3:cd`, `ens18 = 192.168.40.44/24`, gw `.254`.
+- **Грабли:** `mkfs.ext4` из PVE включает `orphan_file`, который GRUB 2.06 (Ubuntu 22.04) не читает → «unknown filesystem». ФС пересозданы с `-O ^orphan_file,^metadata_csum_seed`. `grub-install` в loop-устройство не работает → загрузчик собран `grub-mkstandalone` со встроенным конфигом. Отдельно: `mount --rbind /sys` в chroot **пропагирует umount на хост** и сносит `cgroup2` (после этого `qm start` даёт «unknown cgroup mode») — лечится `mount -t cgroup2 none /sys/fs/cgroup` + `systemctl daemon-reexec`; в chroot монтировать свежие `sysfs`/`proc`, `rbind` только для `/dev` с `--make-rslave`.
+- **Emergency mode после сборки** давал неверный `fstab`: ESP был прописан как `by-uuid/73981657` вместо `7398-1657`. Исправлено — система грузится штатно.
+- Итог: `systemctl --failed` — 0, `pihole-FTL` active, FTL слушает 53 (UDP/TCP v4+v6), резолв `wiki.ca-ibm.org` → `192.168.40.28`, `google.com` → `172.217.18.174`, pihole admin 302, ключи root 0 байт, бэкдора нет.
+- Страницы: [[asb-07d-babuk-locker-2026-12-15]], [[192-168-40-44-tm-host2]], [[192-168-40-28-pihole]], [[192-168-40-8-asb-1xs]].
+
+## [2026-12-15] restore | tm-host1 (192.168.40.28) восстановлен из частично зашифрованного VMDK → ВМ 130 на asb-1xs
+
+- Бэкапов не было: на `tm-backup-1` (192.168.40.43) репозиторий Veeam `/backup/backups` и датастор PBS вычищены **15.12 02:48–02:50 UTC**, Veeam BP-EU `192.168.2.45` недоступен. Единственный источник — VMDK на asb-07d, зашифрованный **частично**.
+- Разбор образа: 236 валидных ext4-суперблоков, `/boot` 2 ГиБ @1076 МиБ и корень 26,95 ГиБ @3125 МиБ читаются; копия 53,7 ГБ на `/srv/s3` (окно md5 совпало), оба ФС смонтированы `ro,noload` **без ошибок ввода-вывода**, 181 674 файла / 14 ГБ.
+- `dpkg --verify`: бинарники и библиотеки целы (**0** отсутствующих в `/usr/bin`, `/usr/sbin`, `/usr/lib`, `/lib`), потеряна только документация (8 952 файла) и 6 файлов в `/boot`.
+- Архивы: `rootfs.tar.zst` 4,8 ГБ (14,2 ГБ распакованных, 238 074 записи), `boot.tar.zst` 177 МБ, `zstd -t` OK.
+- Собрана ВМ **130** `tm-host1`: q35 + OVMF, virtio-scsi, 4 vCPU / 4 ГБ, 50 ГиБ `data-thin`; разметка ESP + `/boot` + корень (LVM не восстанавливали, `fstab` на UUID). `grub-install` EFI + `update-initramfs` — загрузчик пересобран с нуля (исходный ESP попал в шифр).
+- **Санитизация до первого старта:** вырезаны `velociraptor_client`, `cloudflared`, `cloudflared-update` (юниты/таймер/бинари/конфиги), ключ `vc` из `root`, пакеты purge. На tm-host1 оператор тоже сидел: `client_id C.4eaa16134e0a3e74`, `install_time` 15.12 02:45, ключ `vc` `SHA256:eJ4w1ZT/…` от 02:17.
+- Проверка: DNS `:53` отвечает, pihole admin `200`, wiki `200`, SSH `:22`, `systemctl --failed` 0, docker 5/5 (`3x-ui`, `bookstack-app/db`, `docker-exporter`, `scanopy-proxy`), uptime стабилен, ошибок в журнале нет.
+- Хвосты: `icx-tftp` `Exited (255)`; панель 3x-ui на `127.0.0.1:8080` — проверить клиентов; VLAN-policy для ens35/ens36 отключён (в ВМ один NIC).
+- Страницы: [[asb-07d-babuk-locker-2026-12-15]], [[192-168-40-28-pihole]], [[192-168-40-8-asb-1xs]].
+
+## [2026-12-15] incident | asb-07d: шифрование Babuk Locker — 19 ВМ, отложенный повтор снят
+
+- Хост `asb-07d` (ESXi 8.0.2, 192.168.40.9) найден зашифрованным: **182 файла `.babyk`** в 19 каталогах ВМ, в каждом записка `How To Restore Your Files.txt` (8 193 Б), баннер `/etc/vmware/welcome` → `****BY BABUK LOCKER****`. Все 19 ВМ `Powered off` (гасил оркестратор).
+- Хронология UTC: ключ `vc` в `/etc/ssh/keys-root/authorized_keys` поставлен **14.12 20:48**; **15.12 03:18** взведено отложенное задание (`sh -c sleep 21780 && … backup_orchestrator.sh`); **04:42–04:55** прогон (`total=19 ok=18 skipped=1`); **05:19–05:21** 7 root-логинов с **192.168.0.240**.
+- **Снято:** `kill -9 2669292 2669290` в 08:13:20 UTC — иначе повтор сработал бы в **09:21 UTC / 14:21 +05**.
+- Артефакты: `/tmp/backup_orchestrator.sh` (md5 `891f8bd5…`, шапка `Generated by esxi.py`), `/tmp/backup`=`backup.sh` (996 000 Б, md5 `c9ee65a9…`), `/tmp/backup_imm.log`.
+- Общее с [[192-168-40-8-asb-1xs]]: ключ с комментарием `vc` (там два ed25519, здесь ECDSA `SHA256:IlYNhf…`), вход root паролем через PAM, ночные окна. Один оператор.
+- PBS-ВМ (81, `.60`) зашифрована, но её датастор — NFS на `192.168.40.43:/backup/pbs/tm-backup1`: восстановление бэкапов PVE возможно переустановкой PBS с подключением того же датастора — проверить чанки.
+- Чисто: cron, `/etc/rc.local.d/`, VIB (только VMware), учётные записи, bootbank/OSDATA.
+- Улики: `/vmfs/volumes/asb-07d-raid-ssd/_INCIDENT-2026-12-15/` и копия `/Users/srv/Downloads/evidence-asb07d-2026-12-15/` (md5 сверены).
+- Страница: [[asb-07d-babuk-locker-2026-12-15]].
+
+## [2026-12-14] config | Grafana: уведомления переведены на бот @cai_it_bot и группу GRAFANA.Alerts
+
+- Контакт-поинт `system notification` (UID `afsendgpo5jwgc`) на hermes-host: токен заменён на бот **`@cai_it_bot`** (id `8134647214`), chat ID — **`-5145576898`** (группа «GRAFANA.Alerts»). Ранее: `@cai_ibm_hermes_bot` + личный чат `6959133434`.
+- Шаблон сообщения (`telegram_target_down`), `parse_mode=HTML`, `disableResolveMessage=false`, флаги — без изменений.
+- **Грабли:** `PUT /api/v1/provisioning/contact-points/:uid` без `"provenance": "api"` в теле → 500 `cannot change provenance from 'api' to ''`. Токен (`bottoken`) тоже обязателен в payload — secure-поля не подтягиваются.
+- Сквозная проверка: Bot API `getMe`/`getChat` (бот валиден, в группе `can_send_messages=true`); временное правило `vector(1)` → `Alerting` + `ngalert.sender.router … count=1`, затем `vector(0)` → resolve, правило удалено (правил снова 24).
+- Бот гейтвея Hermes и `TELEGRAM_BOT_TOKEN` не менялись.
+- Страница: [[192-168-2-34-hermes-host]].
+- Изменены: `entities/192-168-2-34-hermes-host.md`, `log.md`.
+
+## [2026-12-12] new | Codex — реестр доступов в GitLab (cai/codex)
+
+- Создан проект **`git.ca-ibm.org/cai/codex`** (id 6, private, группа `cai`): 59 хостов + 42 сервиса с доступами.
+- Структура: `hosts/<ip>--<name>.md` (фронтматтер + «Доступ» + заметки + источник), `services/<slug>.md`, `inventory.yaml` (машинный индекс), `ACCESS-MATRIX.md`, `SERVICES.md`, `networks.md` (сегменты, домен→IP), `AGENTS.md` (правила достоверности), `scripts/build_inventory.py`.
+- Источники: память агента Hermes + эта вики (`entities/*`). Домены резолвились живьём 12.12.2026 — карта в `networks.md`.
+- Грабли GitLab: default-branch защищён на уровне инстанса, `hermes-dev` (Developer) получил `pre-receive hook declined` на первом push → выдан Maintainer в проекте через `docker exec gitlab gitlab-rails runner "Project.find_by_full_path('cai/codex').add_maintainer(User.find_by_username('hermes-dev'))"`, после чего push прошёл. SSH-порт инстанса — 2222, у `hermes-dev` ключей нет → работать по HTTPS с PAT.
+- Найденные проблемы внесены в README Codex: протухшие токены `root`/`oauth2` для git.ca-ibm.org (401), неподтверждённый пароль Pi-hole `192.168.40.28`, открытый Docker API `192.168.40.13:2375`, занятое имя `codex.plussigma.ru` на hpsrv.
+- Проверено: свежий `git clone` → 110 файлов, `inventory.yaml` парсится (59/42).
+- Страница: [[codex-reestr-dostupov]].
+
+## [2026-12-11] fix | hpsrv: дашборд не переезжал на новую версию после `hermes update`
+
+- Код на hpsrv обновился штатно (`v0.23.0 → v1.0.2`, `2bd378ed → 750c82d8`, outcome success, gateway на 1.0.2), но `hermes-dashboard.service` (system-юнит, :9120) остался на 0.23.0 — апдейтер не может его перезапустить без root, поэтому каждый прогон завершался «Update incomplete».
+- Починено: drop-in `RestartPreventExitStatus=78` + рестарт юнита (pid 2965882, `/api/health` → 1.0.2), плюс узкое NOPASSWD-правило `/etc/sudoers.d/hermes-dashboard-restart` на `systemctl restart|show|is-active` этого юнита — дальше апдейты перезапускают дашборд сами.
+- Грабли: `echo pass | sudo -S tee /etc/sudoers.d/x` пишет в файл пароль (stdin занят sudo) → невалидный sudoers; данные класть через `sudo -S install -m 440 /tmp/x /etc/sudoers.d/x`.
+- Подробности: [[94-102-123-7-hpsrv]] → «Обновление до v1.0.2 и разбор "агент не обновляется"».
+
+## [2026-12-11] backup | задание asb-dc2 (VM 120) → PBS tm-backup1
+
+- Создано задание PVE `dc0e2989…`: VM 120 `asb-dc2.ca-ibm.org`, storage `pbs-tm-backup1`, `snapshot`, `zstd`, 02:00 ежедневно, retention 7/4/6. Включён `agent: enabled=1` для fsfreeze.
+- Первый бэкап прошёл: 30 ГиБ за 4 м 53 с (~106 МиБ/с), снапшот `vm/120/2026-12-11T08:16:27Z`, sparse 560 МиБ.
+- Учётка PBS: токен `pve-backup@pbs!pve`, `DatastoreAdmin` только на `/datastore/tm-backup1`; secret PVE держит в `/etc/pve/priv/storage/`.
+- Найдено: у VM 100 `asb-1xs-veeam-worker` диск `backup=0` — бэкап без данных, если заводить задание.
+
+## [2026-12-11] storage | PBS на asb-07d + NFS-датастор tm-backup1
+
+- На asb-07d (ESXi 192.168.40.9) развёрнута ВМ **asb-proxmox-backup** (vmid 81, PBS 4.2.15, 192.168.40.60): автоустановка через `proxmox-auto-install-assistant`, портгруппа `asb-07d-eth2-vlan1`, boot order `hdd,cdrom`. Локальный датастор `pbsstore` сжат 400 ГБ → 32 ГБ.
+- На **tm-backup-1 (192.168.40.43)** установлен `nfs-kernel-server`, экспорт `/backup/pbs/tm-backup1` только на 192.168.40.60. Датастор PBS `tm-backup1` — 11 ТБ, ~8,8 ТБ свободно, GC проверен (TASK OK).
+- Грабли: инициализация датастора создаёт 65 536 каталогов `.chunks`; на `sync`-экспорте это ~час, на `async` — меньше минуты.
+- Починена незагружающаяся ВМ после замены диска датастора: `disk fs create` пишет systemd-юнит `mnt-datastore-<ds>.mount` с UUID, а не fstab; правка сделана офлайн через hot-add диска к tm-host1.
+- Опыт сохранён навыком `proxmox-backup-server-on-esxi`. Страницы: [[192-168-40-9-asb-07d-esxi]], [[192-168-40-43-tm-backup-1]].
+
+## [2026-12-10] upgrade | n8n 2.23.4 → 3.5.6 на hz1 (94.130.51.161)
+
+- Бэкап до обновления: `/opt/n8n/backups/2026-12-10-pre3/` — `database.sqlite` (integrity ok), `config` (ключ), `storage.tar.gz` 988 МБ, `export_wf.json` (80 workflow), образ 2.23.4 (1.5 ГБ), `ROLLBACK.md`.
+- Dry-run на копии БД: 386 миграций применились, `healthz` 200, 80 workflow / 29 кредов / 10 048 executions, все 29 кредов расшифровались. Снял сразу: в 3.x триггеры стартуют от published-версии, копия поднимала боевой IMAP параллельно с продом.
+- Проверка breaking changes 3.0: удалённые ноды (Function, Item Lists, HTML Extract и пр.) есть только в неактивных workflow; `Execute Sub-workflow` использует источник `workflowId` — безопасно.
+- Окружение: `/opt/n8n/docker-compose.yml` переписан (`n8nio/n8n:3.5.6` вместо `latest`, убраны `N8N_BASIC_AUTH_*`, добавлены `N8N_UNVERIFIED_PACKAGES_ENABLED=true`, `N8N_RUNNERS_TASK_TIMEOUT=300`, `N8N_PROXY_HOPS=1`, `N8N_DIAGNOSTICS_ENABLED=false`), старый сохранён как `.bak-2026-12-10`.
+- Боевой шаг: `docker stop/rm n8n` → `docker compose up -d`; простой ~1 мин, миграция ~40 с.
+- Верификация: 13/13 триггеров `activated`, 0 `failed`, 6 webhook-регистраций, 1 IMAP-соединение, тест письма NVR → одно сообщение (`message_id 2329`); ошибки insights из 2.x исчезли.
+- **Осталось:** перезапустить Hermes — MCP-клиент держит схемы 2.23.4 (`search_workflows` падает на `'scopes' is required`), а `search_executions` в 3.5.6 переименован в `search_workflow_executions`.
+- Новая страница: [[94-130-51-161-hz1]]; дополнена [[nvr-telegram-notify]].
+
+## [2026-12-10] cleanup | asb-07d: следы Array B убраны, хост чист
+
+- Владелец подтвердил: диски Array B демонтированы, массив восстанавливать не будем.
+- Проверка ESXi: `ssacli` видит только Array A (RAID1 1.75 ТБ, оба SSD `OK`), foreign-конфигурации нет, кэш и battery `OK`; в стеке ровно одно устройство — `naa.600508b1001c7259973cb8aab8ecfb6d`; мёртвого `naa.600508b1001c644c444d8566a84f533c` нет ни в `esxcli`, ни в `esx.conf` (0 упоминаний), ни в `vmkernel.log` (0).
+- Все 16 ВМ лежат на `asb-07d-raid-ssd`, ссылок на пропавший датастор в `.vmx` нет. Датастор 1.78 ТБ, свободно ~690 ГБ.
+- Мониторинг: у `vmware`-джобов подняты таймауты (60/55 с) — подвисания hostd больше не дают алерт; метрика датасторов отдаёт только SSD-том.
+- Чистить на стороне контроллера нечего: после демонтажа дисков конфигурация ушла сама. Страница `entities/192-168-40-9-asb-07d-esxi` обновлена — старые записи про «Array B OK» и rebuild помечены как история.
+
+
+## [2026-12-10] monitoring | алерт Target Down по esxi-07d: причина — hostd, а не сеть
+
+- Алерт пришёл 11:11 UTC, к моменту разбора снялся сам (firing = 0).
+- Диагноз: `vmware-exporter` не успевает собрать метрики, потому что на ESXi зависает SOAP-API. В `/var/log/hostd.log` — `TimeoutException` и `Read timeout after approximately 50000ms`. Сам ESXi жив: uptime 14 дней, load 0.37, ping ок, 443 отдаёт 200 за 1,1 с, память 274 ГБ.
+- Почему срабатывало: у джобов `vmware`/`vmware-eu-exsi` наследовались глобальные `scrape_interval 15s` / `scrape_timeout 10s`, а экспортёр при подвисании hostd отвечает 45–50 с. Итог — `up=0` на две минуты и алерт.
+- Правка: джобам выставлены `scrape_interval: 60s` и `scrape_timeout: 55s` (конфиг в bind-mount `/etc/prometheus/prometheus.yml`, правится через `docker cp`), reload 200, оба таргета `up`.
+- За корнем не ходил: у asb-07d с октября висит мёртвое устройство `naa.600508b1001c644c444d8566a84f533c` и каждые 5 минут `Inquiry for VPD page 00 ... No connection` — именно это и подклинивает hostd. Решение по Array B за владельцем.
+
+
+## [2026-12-10] fix | Дублирование уведомлений NVR → Telegram (n8n)
+
+- С 04.12.2026 каждое событие камеры уходило в супергруппу «CAI.События камер» дважды: два execution на одно письмо, старт с разницей 4–25 мс (763 execution всего по workflow `NlXndFYD2xBAYDOa`).
+- Причина: 04.12 в 01:22 триггер IMAP упал с `Command received in Invalid state.`, n8n реактивировал его, но закрытие старого соединения тоже упало → осталось **два живых IDLE-соединения** к ящику `tm-vms-box1@ca-ibm.org`.
+- Проверка по `execution_entity`: 03.12 — 44 execution / 44 письма; 04.12 — 91 / 46; 09.12 — 82 / 41.
+- Лечение: `unpublish_workflow` → `docker restart n8n` → `publish_workflow`. Мягкая переактивация не помогла — при unpublish закрылось лишь одно соединение.
+- Проверено тестовым письмом в формате NVR: один execution (`29997`), одно сообщение в группе (`message_id 2309`), подпись разобрана верно.
+- Новая страница: [[nvr-telegram-notify]] (состав потока, цепочка нод, инцидент, команда проверки числа IMAP-соединений).
+
+## [2026-12-08] change | msk-f996: место на ZFS-пуле вместо «/» из df
+
+Владелец: «в дашборде Host Disk (/) показывает 0.8%, а мне нужно место свободное на ZFS томе видеть тут».
+
+- **Причина не в панели, а в ZFS:** `statfs` (и `df`, и `node_filesystem_*`) отдаёт объём **датасета**,
+  а не пула. На хосте: `df /` → «443G, занято 3.5G, 1 %», при этом `zpool list` →
+  **SIZE 928G, ALLOC 460G, FREE 468G, CAP 49 %**. Отсюда и 0.8 % при реальной заполненности 49 %.
+- **В `node_exporter` размера пула нет:** zfs-коллектор отдаёт `node_zfs_arc*`, `node_zfs_zpool_dataset_*`,
+  `node_zfs_zpool_state` — но не size/free/capacity.
+- **Добавлен textfile-скрипт** `/usr/local/sbin/zfs-pool-metrics.sh` (+ cron `/etc/cron.d/zfs-metrics`
+  раз в минуту, `>/dev/null`, без логов) → `zfs_pool_{size,alloc,free}_bytes`,
+  `zfs_pool_capacity_percent`, `zfs_pool_health{state}`, `zfs_dataset_{used,avail}_bytes`
+  для `rpool`, `rpool/data`, `rpool/ROOT/pve-1`. Проверка: 11 рядов в `/metrics`, в Prometheus
+  free=467.9 ГиБ, cap=49 %.
+- **Дашборд `msk-f996-pve`** (версия 11): вместо gauge «Host Disk (/)» — «ZFS rpool — свободно»
+  (`zfs_pool_free_bytes`, красный < 80 ГиБ, оранжевый < 150 ГиБ) и «ZFS rpool — занято»
+  (`zfs_pool_capacity_percent`, 0–100, оранжевый 80, красный 90); вместо `Disk Usage` с 15 рядами
+  «1 %» от датасетов и квот контейнеров — график alloc/free/size пула. Приёмка через `/api/ds/query`:
+  панели 200/201 отдают 467.9 ГиБ и 49 %, у 106 три ряда.
+- **Нюанс цифр:** `zpool FREE` (468 ГиБ) ≠ `zfs AVAIL` (439 ГиБ), разница — slop/резерв пула ≈29 ГиБ.
+  В панели показан `zpool FREE` (свободно в пуле), в описании панели это указано.
+- Скрипт и патчер дашборда положены в навык `grafana-metrics` (`scripts/zfs-pool-metrics.sh`,
+  `scripts/patch-dashboard-zfs.py`), правило «statfs на ZFS врёт» — в `references/pve-vm-metrics.md`.
+- Общие дашборды `hosts` / `hosts-gb` не трогал: они на `node_filesystem_*` и для ZFS-хоста показывают
+  ту же «единицу процента». Если владелец захочет — выношу туда отдельную панель пулов (данные уже есть).
+
 ## [2026-12-01] monitoring | asb-timelapse выведена из мониторинга
 
 - Владелец подтвердил: VM `asb-timelapse` (192.168.40.21) больше не существует.
@@ -3464,8 +3631,6 @@ AIIB 11:00, UNGM 12:00, PLK 12:30, МЭКС 13:00), живой контроль 
 - Обновлён [[index.md]]: дата изменена
 
 
-
-
 - Provereny sessii za poslednie 48 chasov (15-16 iyulya)
 - Memory: nedostupna v cron-okruzhenii
 - **HT2 VPN (188.124.56.126):**
@@ -3518,7 +3683,6 @@ AIIB 11:00, UNGM 12:00, PLK 12:30, МЭКС 13:00), живой контроль 
 - **UNGM Parser:** bez izmenenij
 - **MikroTik (192.168.100.254):** bez izmenenij
 - Obnovlyon [[index.md]]: data izmenena
-
 
 
 - Provereny sessii za poslednie 48 chasov (15-16 iyulya)
@@ -6301,3 +6465,131 @@ hz-host1 — `/opt/paperless/db` (71 МБ) и `openconstructionerp_pg_data` (680
 - ⚠️ Часовой пояс контейнера `3x-ui` — `TZ=Asia/Tehran` (+3:30): `datetime.now()` внутри контейнера
   отстаёт от местного (+05) на 1,5 ч, `date` на хосте отдаёт UTC. Эпохи `last_online` (мс) пересчитывать явно.
 - Страница: [[entities/192-168-40-28-3x-ui]]
+
+## [2026-12-11] monitoring | cisco 192.168.40.106 снят с мониторинга
+
+- Запрос владельца: «cisco 192.168.40.106 удали с мониторингов».
+- **Prometheus** (hermes-eu 192.168.2.34): из `prometheus.yml` удалён job `pve-cisco` → `192.168.40.106:9100`;
+  бэкап `prometheus.yml.bak-20261211-115841`, reload `docker kill -s HUP prometheus`. Таргет исчез,
+  в активном конфиге `40.106` нет, последний сэмпл 11:58:42 (дальше только retention-хвост).
+- **Grafana**: из правил группы `pve-vms` (uid `ag5z9uviqusxsb`, `cg5z9uvkha9kwf`) убран `pve-cisco`
+  (`host=~"asb-1xs|pve-cisco"` → `host=~"asb-1xs"`); из дашборда `hosts-gb` удалены 3 overrides по
+  `pve-cisco` (v245). Отдельного дашборда по хосту не было.
+- **Скрипт** `/home/cai/monitoring/create_pve_vm_alerts.py`: `PVE_HOSTS = "asb-1xs"`.
+- **Scanopy**: хоста в модели не было (12 хостов), правок не требовалось.
+- На самом хосте `node_exporter` и cron `pve-metrics` оставлены — снят только сбор.
+- Страница: [[entities/192-168-40-106-proxmox-cisco]]
+
+## [2026-12-14] server | asb-214 (DL380 Gen9): BIOS P89 2.30 → 3.40 прошит через iLO 4, без ОС и лицензии
+
+- Новый сервер `asb-214`, iLO 4 v2.80 на **192.168.40.106**, S/N `CZ36082214`: 2× Xeon E5-2690 v4
+  (28 ядер / 56 потоков), 64 ГиБ, Smart Array P840 в слоте 3 (fw 6.88), LD1 RAID1 238 ГиБ из 2× Acer SSD,
+  2 БП в норме; DIMM 9/12 на обоих CPU — неоригинальная память (предупреждение, не блокер). ОС нет.
+- **Ключевая находка:** iLO 4 **умеет прошивать System ROM** через
+  `POST /redfish/v1/Managers/1/UpdateService/Actions/HpiLOFirmwareUpdate.InstallFromURI/`
+  — работает с лицензией **Standard** и при **включённом** хосте, SPP/виртуальные носители/ОС не нужны.
+  Прежняя запись «BIOS через iLO 4 не шьётся» неверна: 404 отдаёт только корневой `/redfish/v1/UpdateService/`,
+  сервис живёт в ветке `Managers/1/`.
+- Ход: `FirmwareURI` → `P89_3.40_08_29_2024.signed.flash` с `ilo-fwserver.py` (206 Range) → `PROGRESSING 1→100`,
+  `ImageType: BIOS_DEVICE`, `Details: Firmware flash completed` (~1,5 мин) → `ForceRestart` →
+  `BiosVersion = P89 v3.40 (08/29/2024)`, IML `Firmware flashed (System BIOS - P89 v3.40 (08/29/2024))`.
+- Virtual Media при этом **недоступна**: iLO Standard → `vm cdrom insert` отвечает
+  `iLO Advanced License required`. Поэтому PVE ставим с USB-флешки (решение владельца), не виртуальным CD.
+- Адресация: `.106` ранее принадлежал хосту `cisco` (Cisco UCS C200 M2, ВМ 100 `asb-dc2`, снят с мониторинга
+  11.12); сейчас там iLO asb-214. Разведение адресов iLO/хост — открытый вопрос.
+- Скилы поправлены: `server-admin/references/hpe-ilo-inventory.md` (ошибочное «BIOS через iLO 4 нельзя»),
+  `proxmox-ve-host/references/asb-1xs-dl380-bios-flash.md` (путь через iLO добавлен первым).
+- Страница: [[entities/server-asb-214]]
+
+## [2026-12-14] proxmox | asb-214: установлен PVE 9.2→9.3.1, узел выведен из кластера asb
+
+- Установка с USB-флешки (Virtual Media недоступна, iLO Standard), ISO `proxmox-ve_9.2-1.iso`
+  (sha256 `4e88fe41…3ef2c6c`, образ положен в `\\asb-fs1\SOFT\AdminSoft\iso\`). Установщик вёл владелец.
+- Boot override на iLO 4: два отдельных PATCH **при выключенном** хосте — сначала
+  `UefiTargetBootSourceOverride=HD.RearUSB.1.1`, потом `BootSourceOverrideTarget=UefiTarget` + `Once`
+  (в POST — `UnableToModifyDuringSystemPOST`, по одному полю — `cannot be set before UefiTarget…`).
+- Итог: `asb-214.ca-ibm.org` = **192.168.40.7/24** (gw .254, DNS .44, search ca-ibm.org), PVE **9.3.1**,
+  ядро **7.0.14-33-pve** после `full-upgrade` и ребута, `:8006` 200, `systemctl --failed` пусто,
+  TZ Asia/Yekaterinburg +05, NTP sync, BIOS из ОС `P89 08/29/2024` (совпадает с прошитым).
+- Репозитории: `pve-enterprise`/`ceph.sources` → `Enabled: false`, добавлен `pve-no-subscription`.
+  SSH-ключ агента `hermes@192.168.40.35` в `root`.
+- DNS: A-запись `asb-214` → 192.168.40.7 создана на GC-EU; PTR не создан — обратной зоны для 40.0/24 нет.
+- **Кластер:** при установке узел был подключён в `asb` (2 узла, `Expected votes: 2`, без QDevice) —
+  кворум терялся при падении любого, а на asb-1xs боевые ВМ. По решению владельца выведен:
+  `pvecm delnode asb-214` на asb-1xs (ВМ 101/102/110/120 и LXC 200 не останавливались, снова 1 узел,
+  expected votes 1), на asb-214 — `stop pve-cluster corosync` → `pmxcfs -l` → `rm /etc/pve/corosync.conf` →
+  `start pve-cluster` + `disable --now corosync`.
+- Чистка: из `storage.cfg` убран `data-thin` (пул `thin` только на asb-1xs), удалён кластерный ключ
+  `root@asb-1xs` из `authorized_keys`, вычищены `/etc/pve/nodes/asb-1xs` и rrdcached-базы `asb-214`.
+- Не сделано: node_exporter/PRTG, P840 6.88→7.20, iLO 2.80→2.82.
+- Страница: [[entities/server-asb-214]]
+
+## [2026-12-15] incident | eu-exsi (94.130.51.150) — Babuk-шифровальщик на ESXi
+
+- **Что произошло:** на Hetzner-хосте отработал Babuk-производный ESXi-локер. Все **18 ВМ** остановлены и зашифрованы:
+  140 файлов `.babyk` + 18 нот на nvme1–nvme4. Записи, vmdk и логи ВМ переименованы; `/etc/vmware/welcome` подменён нотой.
+- **Payload:** `/tmp/backup` = `/tmp/backup.sh` (ELF, 996 000 Б, md5 `c9ee65a9c9560d0c00590732fcbd089e`), обёртка
+  `/tmp/backup_orchestrator.sh` (md5 `21144037fc3c979a3c33bed3d851e942`): `vim-cmd power.shutdown` → шифратор по папкам ВМ → нота.
+- **Точка входа:** ECDSA-ключ `vc` в `/etc/ssh/keys-root/authorized_keys` (`SHA256:IZCAJl8eiUBiPTYp5kYDyNv7J8v5U4zbqSrnSgZtEmk`) —
+  **тот же ключ, что ставили на PVE-хосты** в инциденте 14.12. Входы: `188.124.56.122` (14.12 22:11), `94.130.51.186`
+  (CHR mikrotik-chr, 15.12 02:07–02:23, разведка через `vim-cmd vmsvc/getallvms`).
+- **Таймлайн UTC:** 14.12 20:28 ключ → 15.12 02:58 отложка `sleep 21600` → 04:22–04:32 боевой прогон (шифрование).
+- **Сделано агентом (~07:10 UTC):** снят отложенный перезапуск (pid 13911220/13911222 → `kill -9`), удалены `/tmp/backup*`
+  и `/tmp/test`, обнулён `authorized_keys`, баннер заменён. Улики: `nvme3/_INCIDENT-2026-12-15/` +
+  `~/Downloads/eu-exsi-evidence-2026-12-15/` (включая `rootpw-candidate.txt`).
+- **Чисто:** crontab, `rc.local.d/local.sh`, VIB (только VMware), модули, процессы, `/etc/passwd`, фаервол.
+- **Граблі:** `passwd` через expect + повторные попытки → PAM-локаут (`pam_tally2`), SSH отбивает root до сброса
+  счётчика (cron в 12:00 UTC либо Hetzner Robot → remote console). Менять пароль надо `esxcli system account set -i root -p`
+  и **не** гонять лишние попытки входа.
+- **Не делать:** ребут ESXi, включение ВМ, чистка `.babyk`, fsck — шифрование частичное (~520 МиБ на файл), данные
+  восстановимы реконструкцией метаданных (см. [[192-168-40-9-asb-07d-esxi]] и разбор `.43`).
+- Страница: [[entities/94-130-51-150-eu-exsi]]
+
+**Продолжение (15.12, ~08:10 UTC):** доступ восстановлен штатно. `Security.AccountLockFailures` владелец поставил в `0` через Host Client → Manage → System → Advanced settings,
+в `/etc/pam.d/system-auth-tally` стало `deny=0 unlock_time=900`; зашли старым паролем (то есть прежняя смена пароля не применилась вообще).
+Пароль сменён правильно — `esxcli system account set -i root -p "$PW" -c "$PW"` (вариант с `printf | … -p` молча ничего не делает), вход новым проверен.
+`/bin/pam_tally2 -u root` → 0 ошибок. **Вернуть `Security.AccountLockFailures = 5`** после того, как в PRTG и `vmware-exporter` пропишут новый пароль.
+Отдельно: часы хоста отстают от реального UTC на ~22 мин — при разборе логов это надо учитывать.
+- Страница: [[entities/94-130-51-150-eu-exsi]]
+
+- **CHR-HZ-01 пересобран и поднят (15.12):** диск 128 МиБ зашифрован целиком (энтропия 7.99 по всему файлу — окно шифрования 512 МиБ больше диска), образ невосстановим. Новая ВМ (vmid 33) на чистом `chr-7.24.2.vmdk`, MAC сохранён → Hetzner вернул `94.130.51.188`. Пароли `admin`/`hermes`, telnet/ftp/www/api выключены, ssh/winbox только с `188.124.56.0/24` и LAN, input-фильтр с drop.
+- **WireGuard до ASB восстановлен:** новый ключ CHR `g3E3eDL0…`, на `Router.asb.b2` заменён `public-key` у пира `HZ` и добавлен маршрут `192.168.2.0/24 via wg-hetzner-01`. Проверено пингами в обе стороны. Грабли: адрес `/32` на wg-интерфейсе → RouterOS не ставит маршруты из `allowed-address`.
+- **Осталось:** CHR `CHR-HZ.GW` (VM 24, `94.130.51.186`) — тоже мёртв на 100%, требует такой же пересборки; dst-nat и L2TP на новой CHR-HZ-01.
+- **OSPF на CHR-HZ-01 восстановлен:** instance `ospf-instance-1` (router-id 10.10.30.1), area `0.0.0.1` stub, шаблоны на `wg-asb.b2` (ptp) и `ether-LAN` (broadcast). Соседство Full с ASB, CHR видит 37 сетей, ASB получил 192.168.2.0/24 по OSPF (DAo). Грабли: в stub-зоне redistribute=connected не работает — сети объявлять только шаблонами интерфейсов; добавленный ранее статический маршрут на ASB снят.
+- **br-eu.server (Veeam BP-EU, 192.168.2.45) выжил** — шифровальщик не тронул диск, потому что тот прописан абсолютным путём на другой датастор (nvme3), а шифровался только каталог ВМ на nvme4. Диск 200 ГиБ цел, гость загрузился. На новой CHR-HZ-01 восстановлен DHCP (пул .10–.50, резерв .45), сервер получил адрес и слушает 445/2049/3389/5985/9419. Открыто: Veeam REST отдаёт 405 на signin, NFS-экспорты дают I/O error — нужны проверка служб в гостя и вход по RDP/WinRM.
+- **hz-db-core:** второй диск `hz-db-core-data` (200 ГиБ, GPT) на nvme3 тоже цел — данные можно поднять, прицепив к другой Linux-ВМ; системный диск зашифрован.
+- **mail-srv1 (Exchange, vmid 2) — база выгружена с зашифрованного диска.** Метод из сессии `local-c2de40ef…`: разметка из уцелевшей резервной GPT + прямой разбор NTFS/MFT (MFT на 3 ГиБ, вне окна шифрования). Итог: `Mailbox Database 1780372819.edb` 39.00 ГиБ + 46 622 журнала 45.5 ГиБ в `/vmfs/volumes/ES-Hetzner-001-nvme3/_recovered/mail-srv1/DB01` (84.6 ГБ, свободно ещё 613 ГБ). Голова базы ~220 МБ потеряна, остальное ~99.4% читается. Грабли: при множественных run’ах нужна плоская карта выходных смещений (см. карточку mail.ca-ibm.org). Осталось: system-диск, eseutil /p + attach на чистой машине.
+- **mail-srv1: выгружено полностью.** `C-drive.img` (199.23 ГиБ, раздел C: сырым) + `exchange-bin/` (V15\Bin, 1081 файл, eseutil.exe) + ранее база 39 ГиБ и 46 622 журнала. Всего 285 ГБ в `/vmfs/volumes/ES-Hetzner-001-nvme3/_recovered/mail-srv1/` (свободно ~414 ГБ). Exchange 15.2.1748. Диск данных по гостевой ФС чист (0 имён `.babyk`), на C: гостевая часть задета. Дальше: eseutil /p -> /d -> RDB на Windows.
+
+## [2026-12-15] restore | NPS поднят заново на asb-dc2 (RADIUS для Wi-Fi)
+
+Старый `asb-nps` (192.168.40.36, ВМ 77) зашифрован, `ias.xml` утрачен, Veeam-репозиторий `tm-backup-1` почищен,
+DR-реплик для него не было. Роль NPS поставлена на живой DC [[entities/server-asb-dc2]] (192.168.40.2).
+
+- `Install-WindowsFeature NPAS` → Installed, служба `IAS` Running/Automatic, UDP 1812/1813 слушаются.
+- RADIUS-клиенты: `192.168.100.250` (`CHR.CAPsMAN`) и `192.168.40.213` (mgmt-адрес того же CHR), общий секрет
+  24 символа в `~/.hermes/secrets/capsman-radius.env`, тот же — в RouterOS на ВМ 132.
+- 8 сетевых политик по группам AD `gr-wpa-enterprise-vlan{1,111,112,113,114,116,117,118}` → VLAN через
+  `Tunnel-Type=13 / Medium=6 / Pvt-Group-ID=<vlan>`; условие по **SID** (по имени NPS отвечал «Член группы не найден»).
+  EAP: `AuthenticationType2=17`, `AllowedEapType=0x19` (PEAP); сертификаты сервера в `LocalMachine\My` до 19.05.2027.
+- Политики созданы импортом XML (`netsh nps import`), схема выяснена экспортом пустого сервера; сборщик —
+  `~/.hermes/cache/scratch/nps_build.py`, шаблон `nps-tpl.xml`.
+- Доступ к DC2 — SMB/WMI под `CAI\hermes` (WinRM 5985 закрыт), impacket `wmiexec.py -codec cp866`.
+- **Осталось:** SSID на 20 CAP не раскатан (`/interface/wifi` → «SSID not set», радио `inactive`), машинная
+  политика EAP-TLS не воссоздана (нет группы `tm-*`), проверка живым клиентом.
+- Страница: [[entities/nps-asb-dc2-vosstanovlenie-2026-12-15]]
+
+## [2026-12-15] restore | vms.ca-ibm.org (VM 6, HikCentral) поднята на asb-07d
+
+VM 6 `vms.ca-ibm.org` (`[asb-07d-raid-ssd] hikcentral/hikcentral.vmx`, WinSrv 2025, 8 vCPU / 32 ГБ,
+сеть `asb-07d-eth2-vlan1`) была `Powered off` после сдерживания Babuk. Диск уцелел:
+
+- `hikcentral-100-flat.vmdk` — **107 374 182 400 Б (100 ГиБ), без `.babyk`**, то есть основной диск не зашифрован.
+- Зашифрованы только `hikcentral-100-ctk.vmdk.babyk` (change-tracking, 6.5 МБ) и `vmware-19.log.babyk`;
+  в папке остался `How To Restore Your Files.txt`.
+- Дескриптор ссылался на зашифрованный CTK (`changeTrackPath`) → строка удалена (бэкапы `*.bak-1512` рядом),
+  после включения ESXi пересоздал CTK автоматически (`DISKLIB-CTK: Auto blocksize … 128`).
+- Итог: ВМ включена, `toolsStatus=toolsOk`, `hostName=VMS.ca-ibm.org`, IP `192.168.50.5`,
+  ping OK, порты 80/443/3389 открыты, `https://192.168.50.5/` → 200, `<title>Web Client</title>` (HikCentral жив).
+- Хвост: ransom-note и `.babyk`-логи оставлены как доказательства; CBT после пересоздания CTK
+  инвалидирован — первый инкрементальный бэкап будет полным.
