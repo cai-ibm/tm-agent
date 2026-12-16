@@ -1,5 +1,72 @@
 # Wiki Log
 
+## [2026-12-16] access | MeshCentral открыт по LAN: https://192.168.2.37:4430
+
+- В `/opt/meshcentral/compose.yaml` добавлен проброс `192.168.2.37:4430:443` рядом с `127.0.0.1:4430:443` (бэкап `compose.yaml.bak-2026-12-16-*`), контейнер пересоздан; наружу (ens34) не открыт.
+- **Грабли (таймаут с 192.168.2.34 при живом ssh на 2.37):** (1) policy-routing hz-host1 `ip rule pref 100 from all iif ens37 lookup ens37_rt` — в таблице `ens37_rt` не было маршрута нового docker-моста `172.23.0.0/16`, после DNAT `Network is unreachable`, в dmesg `[UFW BLOCK] IN=ens37 OUT=ens37 DST=172.23.0.2`; лечение `systemctl restart docker-bridges-ens37rt` (юнит добавляет все `br-*` в таблицу; после пересоздания docker-сети повторять). (2) DNAT идёт в FORWARD, а UFW `deny (routed)` → добавлены `ufw route allow in on ens37 out on br-7066864c886d` и обратное.
+- Проверено: `curl -sk https://192.168.2.37:4430/` с 192.168.2.34 → 200, `<title>MeshCentral CAI - Login</title>`; `ss -tlnp` — docker-proxy на 192.168.2.37:4430 и 127.0.0.1:4430.
+- Страница: [[meshcentral]], [[192-168-2-37-hz-host1]].
+
+## [2026-12-16] deploy | MeshCentral 1.3.2 на hz-host1 (только 127.0.0.1:4430, без NPM)
+
+- **Что:** MeshCentral 1.3.2 (Docker, `ghcr.io/ylianst/meshcentral:1.3.2`, контейнер `meshcentral`) в `/opt/meshcentral` на [[192-168-2-37-hz-host1]] (192.168.2.37 / 94.130.51.161). Тома bind: `meshcentral-data` (конфиг + сертификаты + БД NeDB), `-files`, `-backups`, `-recordings`.
+- **Порт:** `127.0.0.1:4430 -> 443`; наружу не публиковался, **прокси в NPM не настраивался** (по просьбе владельца: «пока без проброса в npm»). Доступ к консоли — SSH-туннель.
+- **config.json:** `cert: mesh.94.130.51.161.sslip.io` (self-signed, LE/прокси — на этапе NPM), `WANonly: true`, `selfUpdate: false`, `plugins.enabled: false`, `autoBackup {24ч, 10 дней, zipPassword}`; домен: `newAccounts: false`, `allowSavingDeviceCredentials: false`, `passwordRequirements {min: 12, force2factor: true}`, `sessionRecording {protocols: [1,2,5], index: true}`.
+- **Аккаунт:** `admin` / `admin@ca-ibm.org`, siteadmin (создан POST `/createaccount` — пока в домене 0 пользователей, работает при `newAccounts: false`; поля `username/email/password1/password2`). Пароль и zip-пароль бэкапа — `~/.hermes/secrets/meshcentral.env` (0600). **2FA владелец ещё не настроил** — `force2factor` потребует при первом входе.
+- **Проверено:** контейнер Up; лог `MeshCentral v1.3.2, WAN mode, Production mode`, `HTTPS server running on mesh.94.130.51.161.sslip.io:443`, `Default agent files loaded`; `GET /` → 200; повторный `/createaccount` → 401; `POST /login` → cookie `xid` + страница с `Logout`/`My Devices`; события `accountcreate`/`login` в `meshcentral-events.db`.
+- **Грабли:** первый старт ~2 минуты качает 28 файлов агентов (106 МиБ) из GitHub — до `Default agent files loaded` HTTPS-хендшейк обрывается (`SSL_ERROR_SYSCALL`), это не поломка; `/login` отвечает HTML и при ошибке пароля (проверять результат по cookie и событиям, а не по телу).
+- **Осталось:** 2FA на первом входе; NPM proxy host (WebSockets ON, `client_max_body_size 0`, `proxy_buffering off`, таймауты 3600s); в config.json `tlsOffload: 127.0.0.1` + `aliasPort: 443` + `certUrl`; `userAllowedIP` + разделение путей агент/консоль; `agentAllowedIPNewAgents`. Учесть, что hz-host1 15.12.2026 пережил атаку Babuk.
+- Страница: [[meshcentral]], [[192-168-2-37-hz-host1]].
+
+## [2026-12-16] restore | hermes-host2 (192.168.2.22) восстановлен из частично зашифрованного диска, малварь вычищена
+
+- **hermes-host2 (vmid 23):** дескриптор `hermes-host2-rec.vmdk` (RW 104857600) → hot-add к stargate (`/dev/sdf`), бэкап head/tail в `/root/ir-hermes-host2/`. Суперблоки: `/boot` @ 1076 МиБ, `/` 46.9 ГиБ @ 3125 МиБ, `e2fsck -fn` чисто. Новая GPT (ESP 512 МиБ / boot 2 ГиБ / root до 104855552), `mkfs.vfat` ESP `1A73-BFC2`, fstab `/` → `af77eb2c-…`, `grub-install` + `update-grub` в chroot (shim, Secure Boot оставлен), vmx → `hermes-host2-rec.vmdk`, `nvram` → `.old`. ВМ поднялась.
+- **Сеть:** DHCP дал `.30`; добавлен лиз `.22` ↔ `00:0C:29:5F:AF:FD` → хост снова `192.168.2.22`; `scanopy-docker-proxy` (socat :2375) поднялся, все юниты в норме.
+- **Малварь (как везде):** `velociraptor-client` 0.77.4 (sha `38adab21…`), `cloudflared` 2026.12.0 (`/etc/cloudflared/token`), key `vc` (`…IJjdzYrf…`) в `root/.ssh/authorized_keys`. Оба процесса работали (pid 1229/1189). Улики → `/root/evidence/babuk-20261215/`, пакеты `dpkg --purge`, юниты и `/etc/cloudflared` удалены, ключ `vc` вырезан; **легитимный `hermes-host-bridge-localhost` (from 127.0.0.1) сохранён**. C2-соединений нет.
+- **Сервисы:** `hermes-gateway-srv-assist` active, `hermes-dashboard :9119` (302), `camofox-browser :9377`, `ocerp_mcp_relay 127.0.0.1:8787`, docker-exporter/node-exporter/cadvisor/scanopy-docker-proxy up.
+- **Дашборд зависал после старта:** rclone-маунты `storagebox`/`stargate` (fuse) после загрузки встали (`ls` → D-state, hung_task), а TMPDIR дашборда вынесен на storagebox → `/login` таймаутил. systemd перевесил маунты (21:38:50), `systemctl --user restart hermes-dashboard` → поднялся (pid 6063). Проверено: `POST /auth/password-login` (basic, hermes/…) → `{"ok":true,"next":"/"}`, `GET /` с cookie → 200 «Hermes Agent - Dashboard». Грабли: после подъёма хоста проверять `ls` rclone-маунтов (5 с) до диагностики дашборда.
+- **Дочистка (повторная проверка 16.12):** после `dpkg --purge` оставались **`/etc/velociraptor.writeback.yaml` и `.bak`** (внутри приватный RSA-ключ клиента Velociraptor, `install_time 1797284664`) — найдены и удалены на hermes-host2 и hz-host2 (копии → `evidence/babuk-20261215/`). На stargate убран `/var/crash/velociraptor-client.0.crash` (→ evidence). hz-host1 и hermes-host (.34): следов velociraptor/cloudflared нет.
+- **Грабли IOC:** `find / -iname "*velociraptor*"` — искать после чистки пакетов, `dpkg --purge` не удаляет `writeback`-файлы и crash-дампы.
+- Страница: [[192-168-2-22-hermes-host2]].
+
+## [2026-12-16] restore | hz-host2 (192.168.2.31) восстановлен из частично зашифрованного диска, малварь вычищена; MariaDB на hz-db-core поднята
+
+- **hz-host2 (vmid 20, nginx-pm):** дескриптор `nginx-pm-rec.vmdk` → hot-add к stargate (`/dev/sdf`), суперблоки ext4: `/boot` 1076 МиБ, `/` 3125 МиБ (96.9 ГиБ), `e2fsck -fn` чисто. Новая GPT (ESP 512 МиБ / boot 2 ГиБ / root), `mkfs.vfat`, fstab `/` → UUID `897a9247-…`, ESP `AFF1-CF98`, `grub-install` + `update-grub` в chroot (shim-signed, Secure Boot остался включён), vmx → `nginx-pm-rec.vmdk`, `nginx-pm.nvram` → `.old`. ВМ поднялась за 20 с, 12 контейнеров healthy.
+- **Малварь на hz-host2 (та же, что на hz-host1):** `velociraptor-client` 0.77.4 (`/usr/local/bin/velociraptor_client`, sha256 `38adab21…e2ce01a`), `cloudflared` 2026.12.0 (`/etc/cloudflared/token`), key `vc` в `/root/.ssh/authorized_keys`. Оба процесса работали (pid 1196/1364). Улики → `/root/evidence/babuk-20261215/`, пакеты `dpkg --purge`, юниты и `/etc/cloudflared` удалены, ключ `vc` вырезан (файл 0 байт). Процессов/соединений к C2 нет.
+- **Сеть:** после подъёма ВМ получила `.33` от нового CHR-HZ-01 → добавлен статический лиз `.31` ↔ `00:0C:29:EA:61:48`, `netplan apply`. На stargate убран дубль адреса: в `50-cloud-init.yaml` ens35 `dhcp4: false` (бэкап `.bak-20261216-dhcp`), лиз `.43` и конфликт `.42` сняты.
+- **hz-db-core MariaDB:** `mariadb.service` падал (`Permission denied` на `ddl_recovery.log`) — `/var/lib/mysql` был пуст, пропала запись bind-mount. Данные целы в `/var/lib/postgresql/mysql-data`. В `/etc/fstab` добавлена строка `/var/lib/postgresql/mysql-data /var/lib/mysql none bind 0 0`, `mount` + `systemctl start mariadb` → active, `192.168.2.100:3306`.
+- **EspoCRM:** контейнер `espocrm` после аварийного старта был без сети (`Networks: {}`), после подъёма MariaDB пересоздан `docker compose up -d` → healthy. Проверено: `:8085` → 200 «CAI», `:3000` (Twenty) → 200, `:60072` (Scanopy) → 200, Traefik `:80` → 404 без Host / 301 с `Host: interbud-staging.192.168.2.31.sslip.io`.
+- Страницы: [[192-168-2-31-hz-host2]], [[pg-core-postgresql]].
+
+## [2026-12-15] trust | Доверие `ca-ibm.org` ↔ `interbudmontaz.local` пересоздано и работает
+
+- **Было:** объект `CN=Interbudmontaz.local,CN=System` — мусорный (BiDirectional, attrs=8, но `trustAuthIncoming/Outgoing` отсутствуют, `securityIdentifier` = `S-1-5-21-2673091826-…` ≠ реальному SID партнёра `S-1-5-21-2673050866-3221692668-2571426587`); на партнёрской стороне объекта не было вовсе. Аутентификация через доверие — `STATUS_LOGON_FAILURE`. Пароль УЗ `CAI\trust` (ротирован 15.12 20:04) к поломке отношения не имел.
+- **Сеть:** до 23:30 на `192.168.30.18` был открыт только 3389, AD-порты `filtered` с обеих сторон. Роутинг на CCR2004 (`192.168.30.254/24` и `192.168.40.254/24` на `bridge1`, ARP `reachable`, `accept LAN-LAN`) всегда был в порядке — ложную картину «нет маршрута» давали ping/traceroute, потому что на микротике ICMP режется политикой.
+- **Сделано (23:42):** на `DC-1.Interbudmontaz.local` (192.168.30.18) выполнен `netdom trust interbudmontaz.local /domain:ca-ibm.org /add /twoway /kerberos /passwordt:<секрет>` с `/userd:CAI\trust` и `/usero:INTERBUDMONTAZ\trust` — объекты созданы сразу с двух сторон, секрет в `~/.hermes/secrets/trust-interbudmontaz.env` (0600).
+- **Проверено:** `netdom trust … /verify /verbose` → «Доверие … успешно проверено» в обе стороны; `nltest /domain_trusts` на asb-dc2 → `Direct Outbound + Direct Inbound (quarantined)`; SMB-вход `CAI\hermes → \\DC-1` = OK, `INTERBUDMONTAZ\trust → \\ASB-DC2` = OK. `Get-ADTrust`: BiDirectional, Uplevel, ForestTransitive=False, SIDFilteringQuarantined=True.
+- **Доступ к партнёрским DC** (оба) — через временную службу (`scmr` + полный путь к `cmd.exe`): планировщик и WMI на asb-dc2 закрыты, WinRM/SSH недоступны. Страница: [[entities/trust-interbudmontaz]].
+
+## [2026-12-15] incident | BP-EU (192.168.2.45) — активная работа оператора Babuk, доступ через ESXi guest-ops, сдерживание выполнено
+
+- **Доступ:** все TCP-порты гостя закрыты (445/3389/5985/9419/22 — timeout и с LAN, и с ESXi `192.168.2.48`), DC `192.168.2.2` выключен, EU-сайт почти весь off (на `eu-exsi` включены только `br-eu.server`, `CHR-HZ-01-rebuild`, `EXCH-RECOVER`). Заход сделан через **VMware guest-ops (VGAuth)** с ESXi `94.130.51.150`, локальная учётка `veeam` (не доменная — гость в WORKGROUP).
+- **Вердикт:** полное поражение тем же оператором, что и asb-07d. Антивируса нет: `WinDefend` Stopped, `AMServiceEnabled=False`, `Get-MpPreference` → 0x800106ba, `MsMpEng.exe` в платформе отсутствует (удалён `ForceIO.exe`), `Start-Service WinDefend` → ошибка 2.
+- **Таймлайн 15.12 (+03):** 00:22 распакован `OpenSSH-Win64.zip` → службы `sshd`/`ssh-agent`, ключ `vc` в `C:\ProgramData\ssh\administrators_authorized_keys`; 00:25 `vmvelo.msi` → служба `Velociraptor` на `https://api2.rapidseven.org/`; 00:58–01:18 `cloudflared` + токен; 01:04–01:13 `dumpcreds.ps1` (875 КБ) и сбор кредов Veeam; 01:28–01:46 дамп БД Veeam (25 кредов), копия hives `sam/system/security` + мастер-ключи DPAPI; **07:19–07:52 `del_all.ps1`/`del2.ps1` — удаление всех бэкапов** (hz-hosts, hermes-hosts, SQL copy, mail-srv1 в т.ч. с NAS `inv002767`, hz-db-core, tm-hosts, asb-nps, gc1, pfsense, tm.3CX, ec, tm-host3, vms, prtg, asb-ims, hz.coolify); 14:55–15:02 `ForceIO.exe` + `av.bat`; **15:05–15:08 `enc\e_win.exe` → 1589+ файлов `.babyk` и записка**, ACCESSID `K-3195-E89C-7CD1-51BF-965C-D46A-D2E0-2CF2`; 16:10–16:34 генерация 2 SSH-ключей (`k1`,`k2`), попытки root@asb-07d (отказ) и `probe_esxi.ps1` против `eu-exsi` (не дошёл).
+- **Стадион-сервер атакующего — `192.168.40.13:8099`** (`bpeucf.ps1` качает оттуда cloudflared). Хост считать заражённым.
+- **Ушло:** все 25 кредов хранилища Veeam (дамп БД + SYSTEM-хайв + мастер-ключи DPAPI → офлайн-расшифровка): `CAI\veeam`, `CAI\hermes`, domain admin, root на `eu-esxi.server`/`asb-07d`/`asb-cisco`/`msk-f996`/`asb-1xs`, `NAS\rs`, QNAP `rs`, Storagebox `u488607`, S3 `JWQBAY32…`, `veeam_pg`, `projects`, `ubuntu`, `cai@tm-backup-1`.
+- **Сдерживание (по разрешению владельца, снапшот `sn-15` 17:15):** удалены службы `sshd`, `ssh-agent`, `Cloudflared`, `Velociraptor`; сняты задачи `i7418dp3/mk/mkc/sys`; обнулён `administrators_authorized_keys` (бэкап в `_IR_evidence`); в карантин `C:\_IR_evidence\quarantine\` уведены `Velociraptor`, `\ProgramData\ssh`, `\ProgramData\cloudflared`, `vmdata` (частично — файл `asb07d.key` с ACL «только SYSTEM» заблокировал move, добивается отдельно); удалено правило фаервола `vm ssh`; закомментированы 4 строки hosts с редиректом Veeam-доменов на 127.0.0.1; локальный пароль `veeam` сменён (значение — в гостя `C:\_IR_evidence\local-veeam-newpw.txt`, в чат не выводится).
+- **Проверено после:** службы ABSENT, `listen:22 = 0`, задачи ABSENT, живых процессов из `vmdata`/`Velociraptor` — 0.
+- **Доведено 23:17 (+03) под встроенным `Администратором`** (пароль дал владелец): `C:\ProgramData\vmdata` добит через `takeown /R /A` (файл `asb07d.key` был под ACL «только SYSTEM») и уведён в карантин — итог `C:\_IR_evidence\quarantine\`: `vmdata` 158 файлов/144 МБ, `Velociraptor` 74,8 МБ, `ssh` 9 файлов, `cloudflared` 2 файла; манифест SHA256 на 20 артефактов снят (`e_win.exe 99F9FB48…82EE1`, `ForceIO.exe DAB89E9D…6AB1F`, `cloudflared.exe D0E5EA55…2BCBA`, `Velociraptor.exe 4570025C…7A36A`, `asb07d.key` — хеш не снимается, ACL). Правило фаервола `vm ssh` — 0. Полный счёт `.babyk` на `C:` (глубина 6) = **4806** файлов.
+- **Учётки BP-EU:** локальный `veeam` — пароль ротирован и проверен, лежит в `~/.hermes/secrets/bpeu-local-veeam.env`; встроенный `Администратор` — пароль известен (`~/.hermes/secrets/bpeu-admin.env`), но **слабый и шаблонный**, его хеш ушёл в `sam.hiv` → ротировать первым. Всё в `ROTATION-LOG.md`.
+- **Почему не стартует `VeeamBackupSvc` (диагностика 15.12 23:10–23:24):** служба доходит до `Initializing TLS, authentication, and claims service` → `Static trusted certificates provider has been set` → `CVbServiceImpl failed to create` / `System.Security.Cryptography.CryptographicException` в `CapiHelper.CreateProvHandle` → `X509SecurityKey.get_PrivateKey()` → `JwtBearerAuthorizeTokensFactory.CreateClientAuthJwtAsync()`. Причина — шифровальщик снёс хранилище ключей машины: `C:\ProgramData\Microsoft\Crypto\RSA\MachineKeys` — **3195 из 7929 файлов** в `.babyk`, `C:\ProgramData\Microsoft\Crypto\Keys` — 28 из 29; приватный ключ клиентского сертификата Veeam Identity уничтожен. К ротации пароля `veeam` отношения нет: все службы Veeam под `LocalSystem`. PostgreSQL-17 жив (5432), база `VeeamBackup` цела, DPAPI-ключи машины (`C:\Windows\System32\Microsoft\Protect\S-1-5-18`, 17 файлов) **не тронуты**, в каталогах Veeam/PostgreSQL `.babyk` нет.
+- **Не сделано (ждёт):** отзыв токена cloudflared в Cloudflare, ротация Storagebox/S3/`asb-cisco`/`msk-f996`/`asb-1xs`/QNAP/NAS/`veeam_pg`/`projects`/`ubuntu`, проверка `192.168.40.13`, решение о пересборке BP-EU (хост с SYSTEM-правами атакующего не чистится). Defender без интернета/WSUS не восстановить.
+- **Как лечится:** перевыпуск сертификата Veeam Identity (repair-install из кэша `C:\Windows\Installer`, MSI на месте) либо пересборка ОС. Восстанавливать нечего: `C:\Backup` пуст, удалённые копии удалены атакующим в 07:19–07:52 — Veeam нужен только для будущих бэкапов.
+- **Repair опробован и невозможен (23:30–23:34):** `msiexec /fa` на `Veeam Backup & Replication Server {4BC9FA28-…}` → **1603**, в логе `Error 1706: No valid source could be found` — кэш `C:\Windows\Installer\15c00d.msi` (953 МБ) есть, но исходного пакета установщика на хосте нет; повтор с остановленными службами Veeam — тот же 1706. Полного дистрибутива Veeam B&R 13.0.1.180 на BP-EU и на датасторах eu-exsi нет (только `RemoteConsole\VeeamBackup&ReplicationConsole_13.0.1.180.exe` 1,45 ГБ — это консоль, не сервер). Приватные ключи после попытки: по-прежнему 4 живых / **29 мёртвых** из 33 машинных сертов — то есть даже успешный repair пересоздал бы только identity-серт, а все хостовые/агентские пришлось бы перевыпускать.
+- **Вывод: BP-EU в пересборку.** Порядок: экспорт текущей ВМ как есть → новая ВМ с `images/ru-ru_windows_server_2022_updated_may_2024_x64_dvd_59e44c3a.iso` (он на датасторе) → Veeam B&R 13.0.1.180 (нужен дистрибутив, локально его нет) → новые креды Storagebox/S3/root → `Restore Configuration` из `.bco`, если найдётся доверенный (локально `.bco` нет), иначе заново 8 EU-джобов. В прод-сеть не включать до смены всех паролей из дампа.
+
+
+- Выгрузки: `/Users/srv/.hermes/cache/scratch/{recon,ev2,urg,pre,contain}.txt`. Страница: [[192-168-2-45-veeam-bp-eu]].
+- Разбор вынесен в папку инцидента: [[incident-2026-12-15-bp-eu]] (поминутный таймлайн, 4 806 `.babyk`, хеши сборок BP-EU, почему Veeam не стартует, что в карантине). Скрипты — `Инциденты/2026-12-15 Babuk (ca-ibm.org)/scripts/`.
+
 ## [2026-12-15] change | Убран upstream 192.168.30.9 (gc1) из обеих Pi-hole — зону ca-ibm.org и домен server резолвит только 192.168.40.2
 
 - По указанию владельца на [[192-168-40-28-pihole]] (tm-host1) и [[192-168-40-44-tm-host2]] из
@@ -6593,3 +6660,359 @@ VM 6 `vms.ca-ibm.org` (`[asb-07d-raid-ssd] hikcentral/hikcentral.vmx`, WinSrv 20
   ping OK, порты 80/443/3389 открыты, `https://192.168.50.5/` → 200, `<title>Web Client</title>` (HikCentral жив).
 - Хвост: ransom-note и `.babyk`-логи оставлены как доказательства; CBT после пересоздания CTK
   инвалидирован — первый инкрементальный бэкап будет полным.
+
+### Перенос этой ВМ на asb-1xs (PVE)
+
+- Холодный перенос: ВМ выключена через VMware Tools, `hikcentral-100-flat.vmdk` (107 ГБ) скопирован
+  потоком `dd` ESXi → `data-thin:vm-103-disk-0` (LV 100G, thin), ~26 мин при ~70 МБ/с.
+- ВМ **103** на asb-1xs: `machine pc-q35`, `bios ovmf`, 8 vCPU / 32 ГБ, диск на **sata0** (virtio без драйверов
+  в госте не годится), сеть **vmxnet3** с прежним MAC `00:0c:29:6a:58:7d`, `bridge=vmbr0` без тега
+  (ВМ и PVE в одном L2, кадры от .50.5 приходят на `bond0` без 802.1Q).
+- EFI: раздел GPT (p1 ESP 100M / p2 MSR / p3 Windows 99.2G / p4 Recovery), `\EFI\BOOT\BOOTX64.EFI` на месте,
+  поэтому OVMF с чистым NVRAM нашёл `Boot0003 Windows Boot Manager` и Windows загрузилась до экрана входа.
+- **Грабля:** статический IP `192.168.50.5/24` был привязан к экземпляру старой карты; новая карта получает
+  APIPA `169.254.167.27` (DHCP в сети 50.x нет — `CHR.DHCP` мёртв). Смена типа карты (e1000e ↔ vmxnet3)
+  не помогает — Windows создаёт новый экземпляр адаптера. Нужен вход в гостя: параметры из реестра —
+  маска `255.255.255.0`, шлюз `192.168.50.254` (отвечает), DNS в кусте — `192.168.30.9`.
+- Офлайн-чтение диска: `ntfs-3g` на этом томе не монтирует («doesn't seem to have a valid NTFS»),
+  а `mount -t ntfs3 -o ro` — работает; куст `Windows/System32/config/SYSTEM` читается `strings -el`.
+- Исходная ВМ на ESXi оставлена `Powered off` с целым диском = точка отката. `onboot=0` у 103 до проверки.
+
+## [2026-12-15] incident | VMS.ca-ibm.org (HikCentral): Babuk + сдерживание
+
+Хост перенесён на asb-1xs (ВМ 103) и после запуска проверен: **та же кампания**, что на DC2/FS1 —
+`w3admin` (создан учёткой `CAI\veeam` 14.12 23:48), ключ `vc` в admin-keys, службы `Velociraptor`
+(C2 `api2.rapidseven.org`) и `Cloudflared`, шифровальщик отработал 15.12 08:46–08:48 (AccessID
+`K-3195-E89C-…-2CF2`, тот же). Хеши пейлоада совпадают с DC2.
+
+- **Зашифровано всего 5 файлов** в корне C: (`NTUSER.DAT.LOG*`, `.TM*`); `HikCentral`/PostgreSQL целы, Web Client 200.
+- Вход атакующего по SSH — **с 192.168.40.13 (tm-host3)** под `w3admin`, 07:24–07:31.
+- **Сдерживание выполнено полностью:** ключи очищены (бэкап), `sshd` остановлен/удалён → порт 22 закрыт,
+  правила `vm_ssh`/OpenSSH сняты, `w3admin` выведен из «Администраторы» и отключён, службы `Velociraptor`/
+  `Cloudflared`/`IObitUnlocker` удалены, пейлоад в `C:\ProgramData\_IR_quarantine\2026-12-15\`,
+  пароль `CAI\veeam` сменён (в `~/.hermes/secrets/veeam.env`) и проверен.
+- **Открыто:** Defender не восстановить офлайн (удалён `MsMpEng.exe`, ACL не даёт даже SYSTEM, интернета нет) —
+  по-хорошему ВМ пересобирать; `CAI\veeam` сидит в **«Администраторы домена»** (источник эскалации);
+  tm-host3 (.40.13) недоступен — разбор отложен владельцем; в 18:59 к 22-му порту подключался 192.168.31.52.
+- **Смена пароля `veeam` в 18:46 — владельца, не атакующего** (уточнено им же).
+- Страница: [[entities/vms-hikcentral-ir-2026-12-15]]
+
+## [2026-12-15] recovery | prtg.ca-ibm.org (VM 73) — диск спасён из окна шифрования
+
+`PRTG 25-thin-flat.vmdk` зашифрован целиком (`*.vmdk.babyk`), но **окно шифрования Babuk = 512 МиБ**:
+энтропия 7.96 только до 512 МиБ, дальше данные целы. Backup-GPT в последнем секторе уцелел.
+
+- `dd` ESXi→PVE: 107 374 182 400 Б за 1621 с (66.2 МБ/с) в `data-thin:vm-104-disk-0`.
+- Разметка восстановлена `sfdisk` из backup-GPT (4 раздела, Recovery/EFI/MSR/C: с LBA 1259520 = 615 МиБ).
+- C: монтируется `ntfs3 -o ro` через `losetup -o $((1259520*512))`; раздел **цел** (boot sector, `$MFT`, файлы).
+- **Спасено:** конфиг-бэкап `PRTG Configuration (Backup 2026-12-15).zip` (03:08, **до атаки 04:51**, `unzip -t` OK,
+  внутри `PRTG Configuration.dat` 76.7 МБ), живой `.dat`, `Graph Data Cache.dat` 183 МБ,
+  `Monitoring Database` **39 ГБ без `.babyk`**. Всё в `/root/prtg-recovery/` на asb-1xs.
+- Заражение было и здесь: `vmdata`, `cloudflared`, `Velociraptor`, `administrators_authorized_keys`, `Users\w3admin`,
+  всего **1088 `.babyk`** на C: (в папках Paessler — 0).
+- Не хватает для чистой пересборки: дистрибутива PRTG (в образе нет), интернета с PVE нет — качать на Mac.
+- Страница: [[entities/prtg-vosstanovlenie-2026-12-15]]
+
+## [2026-12-15] recover | Nextcloud (stargate) поднят после Babuk; S3-ключ ротирован и применён
+
+- Диск ВМ 11 `[ES-Hetzner-001-nvme4] gate/Nextcloud-flat.vmdk` **не шифровался** (в папке ВМ `.babyk` только у `vmware-*.log`): GPT/`EFI PART`/ext4-суперблок целы → вместо салважа просто включили ВМ. `status.php` 35.0.3, MariaDB и HTTPS в норме.
+- Доступ к гостю: WAN-SSH хронически рвётся на banner exchange, поэтому вход через LAN — с eu-exsi (`192.168.2.48`) на `192.168.2.42` (sshpass нет, использован `SSH_ASKPASS`+`setsid`). Высокие порты наружу на eu-exsi закрыты — релей через хост не пролез.
+- Ротация S3: старый ключ `JWQBAY32AWFAGMZ44U2F` отозван владельцем → в `config.php` прописан `GR2IQ7ISJ3YR20Z3SJIE` (секрет в `~/.hermes/secrets/cai-s3-1.env`). Грабля: `config.php` обязан остаться `www-data:www-data 640`, иначе весь `occ` отвечает «Cannot write into config directory».
+- Проверка сквозная: тема-логотип из S3 через NC (200, 177102 Б), WebDAV-файл `RU/Схемы/Турникет ТРЦ.vsdx` — md5 совпал с ETag объекта, `files:scan` 0 ошибок.
+- Осталось: Onlyoffice (`ofds.ca-ibm.org`) выключен; в BP-EU (Veeam) S3-креды ещё старые; страница — [[entities/stargate-ca-ibm-org]].
+
+## [2026-12-15] create | Развёрнута чистая CHR `chr-dhcp` на PVE asb-1xs (VM 133)
+
+- Диск старого `CHR.DHCP` (VM 17 на asb-07d) **зашифрован полностью**: `CHR-flat.vmdk.babyk` 128 МиБ,
+  gzip не сжимает ни один сэмпл (2 097 490 из 2 097 152) → салваж невозможен. `.vmx`/`.nvram` целы —
+  из них вытащены 9 порт-групп и MAC'и `00:0C:29:C1:32:{97,A1,AB,B5,BF,C9,D3,DD,E7}`.
+- Бэкапов нет: `/backup` на tm-backup-1 пуст (удалён 15.12 11:33); DR-реплика 201 на PVE `cisco` недоступна
+  (`.106` занят iLO asb-214, 8006 в сети 40 отвечают только `.7` и `.8`).
+- Адреса старого роутера восстановлены из ARP CCR2004: **192.168.111.1 … 192.168.117.1** (по VLAN),
+  untagged-карта — `192.168.30.1`.
+- Собрана новая ВМ **133 `chr-dhcp`**: `chr-7.25.3.img` → `qm importdisk` → `data-thin`, 2 vCPU / 512 МиБ,
+  `net0` virtio на vmbr0 (MAC `BC:24:11:C7:1E:2E`), `serial0` socket, `onboot=1`. Конфиг через serial-консоль
+  (python + UNIX-socket `133.serial0`): identity `chr-dhcp`, пароль `admin`, отключены
+  telnet/ftp/www/api/api-ssl/reverse-proxy, bandwidth-server off. Лицензия `free` (1 Гбит/с), system-id `lPh1bzXxkrE`.
+- Грабля: свежий CHR после входа `admin` с пустым паролем **требует смены пароля** и съедает ввод —
+  нужен `Ctrl-C` (пропустить), иначе команды уходят в `new password>`. Также `/ip service disable ... proxy`
+  падает с `no such item` — в 7.25 сервис называется `reverse-proxy`.
+- **Открыто:** у ВМ нет IP (`dhcp-client` на ether1 = `searching...`), VLAN-карты не подключены. На транке до
+  asb-1xs нет VLAN 111 и 118 (100, 112–117 проходят) — для роли DHCP-роутера на всех VLAN нужен другой хост
+  либо правка порта на свитче. На CCR2004 остаются временные DHCP-серверы `vlan111/112/116`.
+- Пароль: `~/.hermes/secrets/chr-dhcp.env`. Страница: [[entities/192-168-40-8-asb-1xs]]
+
+## [2026-12-15] change | CHR `chr-dhcp`: матчер DHCP — Grandstream в 192.168.10.0/24
+
+- Задача: клиентам с class-id (option 60), содержащим `Grandstream`, выдавать адрес из `192.168.10.0/24`.
+- Сделано на ВМ 133: `/ip pool add name=pool-lan-10 ranges=192.168.10.200-192.168.10.253`
+  и `/ip dhcp-server matcher add name=grandstream-lan10 server=server-lan code=60 matching-type=substring value=Grandstream address-pool=pool-lan-10`.
+  Диапазон .200–.253 выбран потому, что `.135–.198` в ARP заняты живыми Grandstream (GXP1625/GXP2160/GXV3275).
+- Проверено по факту: в лизах 29 записей с `class-id=Grandstream …`; 12 матчер-офферов уже разошлись
+  в `192.168.10.200–213`; перехват на `vmbr0` показал `192.168.30.1.67 > 192.168.10.208.68` (CHR предложил 10.208).
+  Клиенты без Grandstream продолжают получать `192.168.30.x` из `pool-lan-30`.
+- ⚠️ В этом же L2 отвечает **второй DHCP-сервер**: TP-Link `7C:F1:7E:73:63:D4` с адресом **`192.168.0.254`**
+  (ответы 548 б на DISCOVER, 21:31). У CCR2004 `192.168.0.254/24` сконфигурирован на `bridge1` → конфликт
+  адреса плюс лишний DHCP в сегменте; не разбирали.
+
+## [2026-12-15] verify | Второй DHCP (TP-Link 192.168.0.254) заблокирован владельцем
+
+- Захват `vmbr0` 35 с (39 DHCP-пакетов): единственный отвечающий сервер — CHR `chr-dhcp` `192.168.30.1`
+  (`bc:24:11:c7:1e:2e`), 6 ответов. Кадров с `7C:F1:7E:73:63:D4` и упоминаний `192.168.0.254` — **0**
+  (до блокировки за 22 с было 2 ответа по 548 б).
+- Лизы CHR: `192.168.10.x` — **21 bound** (из них ранее 12 были offered), `192.168.30.x` — 58, `31.x` — 0.
+- На CCR2004 правил блокировки DHCP нет (`/interface bridge filter` и `/ip firewall filter` по MAC/порту 67 —
+  пусто), значит блок на свитче или на самом TP-Link. Проверить, что конфиг свитча сохранён.
+- ⚠️ Устройство живо: `ping 192.168.0.254` — 2/2, 0.7 мс. Адрес `192.168.0.254/24` одновременно висит на
+  `bridge1` CCR2004 → конфликт адреса остаётся, DHCP лишь замолчал.
+
+## [2026-12-15] repair | Defender восстановлен на ASB-DC2 и ASB-E1C-SRV2 — удалён `MsMpEng.exe`
+
+- Причина: атакующий удалил `MsMpEng.exe` из папки платформы (`Platform\4.18.26100.4-0` на DC2, `4.18.26110.10-0` на e1c),
+  остальные ~150 файлов платформы целы. Служба падала с событием SCM **7000** «не найден указанный файл»,
+  `Get-MpPreference` отдавал **`0x800106ba`**. Политики `Disable*` в реестре при этом пустые.
+- Лечение: `MsMpEng.exe` скопирован с донора — на DC2 с **ASB-FS1** (та же версия 4.18.26100.4, SHA256
+  `0365D64D…56AFB`, подпись Valid / Microsoft Windows Publisher), на e1c из соседней целой платформы `4.18.26110.5-0`.
+  `MpCmdRun -ResetPlatform` и `WinSxS` не помогают, интернета/WSUS нет.
+- Исключения снимать только `Remove-MpPreference` (в т.ч. **процесс `powershell.exe`** и `C:\Windows\Temp\vc` на DC2) —
+  правка реестра не держится. Затем `Set-MpPreference -DisableRealtimeMonitoring/$false` и т.д. именованными параметрами.
+- Итог (проверено по CIM/DCOM): DC2 — `AM/AV/RTP/BM/IOAV/OA=True`, platform 4.18.26100.4, sig 1.465.86.0, QuickScan 94 с;
+  e1c-srv2 — то же на 4.18.26110.10. Исключений нет.
+- ⚠️ Побочный эффект: включённый Defender детектит мой же инструмент (`VirTool:Win32/Impacket.D`,
+  `SuspRemoteCmdCommand.E/F` — `cmd /Q` через `ADMIN$`) и удаляет залитые .ps1. Работать с DC2 — через
+  `New-CimSession -Protocol Dcom` + `Invoke-CimMethod Win32_Process Create`.
+- Открыто: подписи не обновляются (`MpCmdRun -SignatureUpdate` → **0x8024402C**, нет пути к WU). Нужен WSUS или прокси.
+
+## [2026-12-16] incident | Пользовательские ПК: 6 заражённых из 27 онлайн, очистка политикой + ремонт Defender
+
+- Политика `IR-Cleanup-Babuk-2026-12-15` линкована на корень домена и применяется на ПК (проверено на CAI-AHS4/SOHR:
+  GPO-List `options=0`), но очистка — **startup-скрипт**, а машины загружены до её создания (AHS4 — 26.11, SOHR — 15.12 10:42).
+- Обработано 27 ПК (скан `192.168.30.0/24` по 445, отбор Win11) через планировщик:
+  `atexec → powershell -File \\ca-ibm.org\sysvol\...\IR-Babuk-Cleanup.ps1`. Каждый ПК выложил лог в `\\ASB-DC2\IRLogs$` — 27 файлов.
+- **Заражены 6:** `CAI-TOKAR1` (в момент проверки работал **`ForceIO.exe`** pid 8944 из `vmdata\gpo\`), `00265-VVP`,
+  `CAI-KRAN12`, `CAI-SDO5`, `CAI-SPASS`, `CAI-OMTS12` — у всех `C:\ProgramData\vmdata`, у пяти Defender был убит.
+- Ремонт: `IR-Defender-Repair.ps1` (донор из соседней целой платформы → `Start-Service` → снятие `Disable*` → RTP/BM/IOAV).
+  Все шесть: `AM/AV/RTP/BM/IOAV=True`. Остальные 21 ПК чисты, следов `.babyk` нет ни на одном.
+- Скрипт добавлен **вторым стартовым** в ту же GPO (`scripts.ini`: `0CmdLine=…Cleanup.cmd`, `1CmdLine=…Repair.cmd`),
+  версия политики `262144` — новые и перезагружающиеся ПК лечатся сами, лог `<HOST>-av.log` в `IRLogs$`.
+- Канал подписей битый и на клиентах (`CAI-TOKAR1` — база 1.459.208 от сентября). Не оценены `192.168.30.18/.181/.194/.206`
+  (отказ в логоне) и `.12/.185` (Samba/NAS `CAI-MAIN-B2-TM`).
+
+## [2026-12-16] create | Папка инцидента Babuk: `Инциденты/2026-12-15 Babuk (ca-ibm.org)/`
+
+- Собрано в одно место: `00 Индекс` (хаб со ссылками на хосты), [[incident-2026-12-15-asb-dc2-babuk]] (хроника),
+  `IOC и поиск` (индикаторы + команды проверки), `Пользовательские ПК` (прогон по 27 машинам), `Улики` (что где лежит),
+  `scripts/` (24 файла — очистка, ремонт Defender, сборка GPO, шаблон задачи).
+- Карточка `server-asb-fs1` создана отдельно — раньше FS1 жил только упоминаниями.
+- Нота инцидента перенесена из `entities/` в папку; ссылки из `server-asb-dc2` и реестра ротации продолжают работать
+  (в Obsidian wikilink разрешается по имени файла).
+- Правило: материалы инцидента пишутся **по ходу**, каждая находка сразу с путём к улике, хостом и временем (UTC+5).
+
+## [2026-12-16] update | Папка инцидента: полная карта хостов и история сессий
+
+- Добавлены `Хосты и ВМ` (все поражённые хосты и ВМ: TM, гипервизоры asb-07d/asb-1xs/eu-exsi, EU-Hetzner, ВМ на восстановлении)
+  и `Сессии — история работ` (10 прошлых сессий с id для `--resume`).
+- По вульту инцидент упоминается в **24 заметках вне папки** — все слинкованы из карты; отдельно отмечено, что у FS1
+  раньше не было карточки, теперь есть.
+- ⚠️ Найдено расхождение: два реестра ротации — `Ротация паролей — 15.12.2026 (Babuk)` (основной) и
+  `entities/password-rotation-2026-12-15` (ранний). Требуют сведения.
+- ⚠️ `VMS.ca-ibm.org` (192.168.50.5): данные целы, но Defender **не восстановлен** (`MsMpEng.exe` удалён из `Platform\4.18.26100.4-0`) —
+  той же процедурой, что DC2/e1c/ПК.
+
+## [2026-12-16] recover | Найден настоящий конфиг CHR.CAPsMAN (не реконструкция)
+
+- Конфиг жив: он внутри диска ВМ **132 `chr-capsman`** на `asb-1xs` (`data-thin:vm-132-disk-1`,
+  128 МиБ, RouterOS 7.25.3, system-id `yXiyWDw68UL`). Старый диск с asb-07d (`capsman-flat.vmdk.babyk`)
+  по-прежнему нечитаем — но пересобранная 15.12 ВМ уже была настроена и работала.
+- Метод без изменения прода: `gzip` диска по SSH → локально QEMU (`-nic none`) → serial-логин `admin` →
+  `/export show-sensitive`. Пароль CHR — тот, что в скриптах `caps_*.py` (не в чате).
+- Что в конфиге: SSID **CAI Corp**, `cfg-cai-corp2` (wifi-CAPsMAN), `sec-corp-eap` (WPA2/WPA3-EAP, PEAP),
+  `dp-cai` (local forwarding), `provisioning all-caps`, 70 радио = 35 двухдиапазонных CAP MikroTik;
+  адреса `192.168.40.213/24` (ether1) и `192.168.100.250/24` (ether2, VLAN 100); RADIUS → `192.168.40.2`,
+  секрет совпадает с `~/.hermes/secrets/capsman-radius.env`.
+- Файлы: `~/Downloads/chr-capsman-export-2026-12-16.rsc` (как есть),
+  `~/Downloads/chr-capsman-apply-2026-12-16.rsc` (`*2`→ether1, `*3`→ether2, готов к `/import`),
+  `~/Downloads/chr-capsman-README.md`; копия без секрета — `entities/capsman-config-2026-12-16.rsc`.
+- Грабля: CHR при загрузке на другом «железе» снова спрашивает лицензию (`Y/n`) — иначе `/export`
+  уходит в текст лицензии; отвечать `n` и ждать `[admin@…] >`.
+- ⚠️ ВМ 132 **выключена** (`onboot=1`) → CAPsMAN не работает, SSID не вещается. Запуск — по решению владельца.
+- ⚠️ `country` в конфиге не задан (comment `Restored-noCountry`) — 5 ГГц на части CAP может не подняться.
+
+## [2026-12-16] clarify | CHR.CAPsMAN: найденный конфиг — от новой ВМ; прод-конфиг утрачен, собрана реконструкция
+
+- Владелец: «это конфиг уже новой ВМ, не тот». Проверено, где мог остаться **прод**-конфиг:
+  | Источник | Итог |
+  |---|---|
+  | `CHR.CAPsMAN-flat.vmdk.babyk` | энтропия **8.00 на всех 128 блоках по 1 МиБ** → шифрование полное, салваж невозможен |
+  | снапшоты ESXi | нет: `.vmsd` = только `snapshot.lastUID=290`, ни одного `-0000N.vmdk` |
+  | `_pve_replica` (клон DR-реплики) | удалён; файлов 100–200 МБ на датасторе нет |
+  | DR-реплика 202 на PVE `cisco` | хоста нет (`.106` = iLO asb-214), диски ушли в asb-214, там PVE 9.3.1 с пустым local-lvm |
+  | Veeam `tm-backup-1` | репозиторий вычищен 15.12; сам сервер `.43` **не пингуется** (выключен) — единственное место, где копия может лежать в удалённых блоках |
+  | шары asb-fs1 (S$, D$, tm-public, M$, 71 968 объектов) | ни одного `.rsc`/`.backup` |
+- **Собрана прод-реконструкция** `~/Downloads/chr-capsman-prod-reconstruct-2026-12-16.rsc`:
+  факты (SSID «CAI Corp», 73 радио из NPS, адреса .40.213/.100.250, RADIUS→.40.2, VLAN из RADIUS)
+  + реконструкция (каналы 1/6/11 и 36/44/52/100/116/149, firewall, 2 NIC вместо одного).
+- Проверено на **чистом CHR 7.25.3** (образ с `/srv/s3/chr-image/`, QEMU, без сети): 27 команд, **0 ошибок**,
+  `/export` содержит все объекты.
+- Грэбли 7.25.3: `security radius-eap-accounting`, `datapath local-forwarding`, `provisioning country`,
+  `configuration country=<tm|turkmenistan|turkey>` — все `bad parameter` / `does not match`.
+  Страна на CAPsMAN не задаётся, только на самих точках.
+- Остаётся: если tm-backup-1 поднимут — попытаться вытащить удалённый `.vbk` CHR.CAPsMAN (undelete).
+
+## [2026-12-16] fix | GPO очистки не применялась: версия политики лежала в старших 16 битах
+
+- В AD `versionNumber = (userVersion << 16) + computerVersion`: у рабочих GPO (напр. «Политика RDP») `Comp=9, User=0 → 9`.
+  У нашей было `Comp=0, User=4` (262144) → **для компьютеров версия 0, политика считалась невалидной** и `gpresult` показывал
+  «Не применяется (пусто)» с момента создания 15.12 14:12. Скрипт не запускался ни разу, хотя в GPO-List на AHS4/SOHR
+  политика числилась (вводило в заблуждение).
+- Исправлено: `versionNumber=5` (Comp=5, User=0), `gpt.ini Version=5`; `Get-GPO` → Comp=5, на DC2 применяется,
+  на `CAI-KRAN` `gpresult` показывает политику в применённых.
+- ACL при этом был в порядке (Прошедшие проверку → GpoApply).
+- Утро 16.12: онлайн **122** ПК (ночью было 27), из них **86 без лога очистки**, у **20** виден `C:\ProgramData\vmdata`.
+  Запущен прогон очистки по всем (`atexec`), 20 хостов с vmdata подтверждают, что кампания разошлась по парку.
+- Поднят постоянный монитор: `~/.hermes/scripts/domain_watch.py` (только чтение, 10 с) и `domain_auto.py` (монитор + авт очистка
+  до 25 хостов за тик, тихий при отсутствии работы). Cron **10b4005df192** «Домен: очистка ПК (Babuk)», каждые 30 мин,
+  no_agent, исключён `DC-1` (192.168.30.18 — подозрительная машина, разбирается вручную).
+
+## [2026-12-16] cleanup | Утренний прогон по ПК: 121 лог, заражённых 26; крон-наблюдатель починен
+
+- Утро: онлайн 122 ПК (ночью 27). Прогон `atexec` по 85 «без лога» → 91 попытка, 1 отказ; всего логов **121**.
+- Заражены **26** (у всех `C:\ProgramData\vmdata`, более поздние — `CAI-CAI-OMTS7`, `CAI-OGM2`, `CAI-OMTS8`, `CAI-PTO7` и др.):
+  кампания разошлась по парку. Других артефактов (cloudflared, Velociraptor, OpenSSH, w3admin, .babyk) нет.
+- 4 ПК недоступны удалённо: `CAI-BUH5` (задача не исполняется), `CAI-GIIO7`, `CAI-BUH1`, `CAI-PTO1`
+  (`STATUS_ACCESS_DENIED` на `C$` — нет прав админа у `CAI\hermes`). Их почистит GPO при загрузке (версия политики исправлена).
+- `CAI-INZHENER` — RPC-ошибка `Error occurs while reading from remote(54)`, повторит cron.
+- Крон-задача падала: `domain_auto: No module named 'impacket'` — Hermes-питон в cron без impacket. В `domain_auto.py` добавлен
+  self-heal: при отсутствии impacket перезапуск через `/usr/bin/python3` (`os.execv`). Проверено — работает.
+- В мониторе `MANUAL`-список (4 хоста, не трогать), шум убран.
+
+## [2026-12-16] fix | Defender на ПК: нативный ключ DisableAntiSpyware; 10 отремонтировано, 1 ждёт перезагрузки
+
+- По логам очистки у 11 машин Defender не в норме; отремонтировано 10 (последние — `CAI-KRAN`, `CAI-MIRAS`, `CAI-OMTS8`).
+- Причина осечки: атакующий писал `DisableAntiSpyware=1`/`DisableAntiVirus=1`/`DisableRealtimeMonitoring` в **нативный**
+  ключ `HKLM\SOFTWARE\Microsoft\Windows Defender`, а `IR-Defender-Repair.ps1` чистил только `Policies`. Скрипт дополнен
+  (нативные ключи + `sc config start= auto`), обновлён в SYSVOL и в вульте.
+- `CAI-SOHR2`: ключи сняты, но `sc stop/start WinDefend` → `OpenService FAILED 5` (служба защищена, даже для SYSTEM) — нужна перезагрузка.
+- `CAI-OMTS4` (.136) сейчас оффлайн; вылечить при следующем включении.
+- Состояние на 10:35: онлайн 118, логов очистки 122, без лога 0, с `vmdata` 0; ждут перезагрузки (remote-доступа нет) `CAI-BUH5`,
+  `CAI-GIIO7`, `CAI-BUH1`, `CAI-PTO1`.
+
+## [2026-12-16] cleanup | Старый домен INTERBUDMONTAZ: 3 ПК очищены через INTERBUDMONTAZ\trust
+
+- Пользователь указал: `CAI-BUH1` — старый домен. Проверено: `CAI-BUH1`, `CAI-GIIO7`, `CAI-PTO1` в домене **INTERBUDMONTAZ**
+  (его DC — `DC-1` 192.168.30.18), `CAI-BUH5` — всё же в CAI.
+- Доступ: `INTERBUDMONTAZ\trust` (секрет в `~/.hermes/secrets/trust-interbudmontaz.env`) имеет права админа на C$ —
+  скрипты `IR-Babuk-Cleanup.ps1` и `IR-Defender-Repair.ps1` выложены на хост и запущены через atexec, лог сам долетел до `\\ASB-DC2\IRLogs$`.
+- Результат: `CAI-BUH1`, `CAI-GIIO7`, `CAI-PTO1` — **`vmdata` нет** (не были заражены), Defender поднят
+  (сняты нативные `DisableAntiSpyware`/`DisableAntiVirus`/`PassiveMode`), все флаги True, подписи 1.465.72–1.467.16.
+- На `CAI-GIIO7` в исключениях Defender — путь `C:\Users\s.ignatov\AppData\Local\e89b1154785ac44ae45dee5495f20a\c3bc7c5f22703fa.exe`
+  (каталог уже отсутствует) + кряки: `C:\Windows\AAct_Tools` (KMS-активатор), `AdskNLM.exe`, FitGirl-репак. На `CAI-PTO1` — кряки Autodesk/Stardock/AAct.
+  К Babuk отношения не имеют, но исключения — дыра; решение за пользователем.
+- `CAI-BUH5` остаётся в `MANUAL` — ждёт перезагрузки (GPO).
+- `CAI-INZHENER` — задача не создаётся (RPC), smbexec/wmiexec тоже не проходят; повторяет cron, при неудаче — GPO при загрузке.
+
+## [2026-12-16] create | CHR.CAPsMAN поднят заново на asb-07d (PVE VM 101); ВМ 132 на asb-1xs удалена
+
+- **asb-1xs**: `qm destroy 132 --destroy-unreferenced-disks 1 --purge 1` — обе ЛВМ (`vm-132-disk-0/1`) удалены, в `qm list` ВМ нет.
+- **asb-07d** (192.168.40.9, PVE 9.2.2, root-пароль владельца): добавлен `/etc/network/interfaces.d/vlan100`
+  → `nic4.100` + `vmbr100` (VLAN 100, транк на аплинке подтверждён `tcpdump`: в VLAN100 видно ARP 73 CAP
+  за `192.168.100.250` и UDP 5246 на старый MAC `00:0c:29:5b:2b:6c`).
+- ВМ **101 `CHR.CAPsMAN`**: 1 vCPU / 1024 МиБ (как прод), `local-lvm:vm-101-disk-0` 128M из `chr-7.25.3.img`
+  (md5 сверен), `net0` virtio → `vmbr100`, `net1` virtio → `vmbr0`, `serial0` socket, `onboot=1`.
+- Конфиг через serial-сокет (скрипт `chr_serial_console.py`): identity `CHR.CAPsMAN`, `ether1` = **192.168.100.250/24**
+  (CAPsMAN), `ether2` = **192.168.40.213/24** (mgmt, RADIUS-клиент `CHR.CAPsMAN-mgmt`), gw `192.168.40.254`,
+  DNS/NTP `.28/.44`, `/interface wifi capsman set enabled=yes`, www/telnet/ftp выключены.
+- Пароль admin — `~/.hermes/secrets/chr-capsman-asb07d.env` (после restore бэкапа станет тем, что в бэкапе).
+- Проверено: ping/SSH на `.40.213` — OK; **44 CAP из 73** уже зарегистрировались (remote-cap), SSID пока не задан.
+- Учётка хоста — `~/.hermes/secrets/asb-07d-pve.env` (0600), создан 16.12.
+- Дальше: ждём RouterOS-бэкап от владельца → `/system backup load`.
+
+## [2026-12-16] restore | Бэкап прод-CHR.CAPsMAN накатан на ВМ 101 (asb-07d)
+
+- Файл владельца: `CHR.CAPsMAN_2026-12-15_08-00-01.backup`, 49 208 Б, md5 `020d566413e97274f350e5cc6aabfe55`;
+  копия улики — `/root/chr-capsman-backup/` на asb-07d, у Mac — `~/Downloads/`.
+- Бэкап **plaintext** (magic `0xB1A1AC88`), распакован `ROSbackup.py unpack` → 339 файлов (528 КБ).
+  Данные восстановления — не тронуты, только читал.
+- Что в проде реально было (из базы бэкапа): SSID **CAI Corp** (`cfg_corp_2.4G_AX`/`cfg_corp_5G_AX`),
+  **CAI Free** (`conf_free_2.4G_AX`/`_5G_AX`), **asb.ap**, **cai-113** (+`cfg1`), **tehnadzor**,
+  **CAI Free test** (`conf_vlan120-test_*`); профили безопасности: `CAI CORP security`, `Free sec`,
+  `point-to-multipoint sec`, `cai-113-sec`; интерфейсы конфига — `ether1` + `bridge` (один NIC, как в `.vmx`).
+  Пакет — wifi/wifiwave2 (`wireless/ww2-cfg.dat`, `ww2-seccfg.dat`, `ww2-chan.dat`, `ww2-prule.dat`).
+- Применение: `scp → restore.backup`, `/system backup load name=restore password=""` →
+  «System configuration restored, rebooting now». Пароль admin теперь **из бэкапа** (наш от fresh-установки
+  сохранён в `~/.hermes/secrets/chr-capsman-asb07d.env`, но после restore не действует).
+- ⚠️ После restore CHR **не отвечает на 192.168.100.250** (ARP INCOMPLETE, порты 22/8291 закрыты), при этом
+  73 CAP на VLAN100 живы и ARP-ят этот адрес. CHR шлёт кадры **сам с тегом 802.1Q vlan 100** → в проде он
+  тегировал сам, значит порт гипервизора — транк. `net0` переведён с access-моста `vmbr100` на `vmbr0` (транк).
+  Разбор адресов/бриджа внутри конфига требует входа — упёрлись в пароль из бэкапа.
+- Инструменты под рукой: `~/.hermes/cache/scratch/rosbackup/` (unpack/pack/resetpassword/bruteforce).
+  `resetpassword` подменяет только `user.dat/user.idx/um4.*` из «пустого» бэкапа — данные не меняются.
+- Удалена временная ВМ 102 (`chr-def-tmp`), созданная под этот путь.
+
+## [2026-12-16] fix | CHR.CAPsMAN на asb-07d: ether получил access VLAN100, Wi-Fi поднят (46 CAP, 50 клиентов)
+
+- **Гипервизор**: `vmbr0` сделан VLAN-aware (`bridge-vlan-aware yes`, `bridge-vids 2-4094`);
+  NIC ВМ 101 подключён к отдельному мосту **`vmbr100`** (`nic4.100`) — гостю уходят **нетегированные**
+  кадры VLAN100 (то есть access). Вариант `tag=100` на VLAN-aware `vmbr0` проверен и отброшен:
+  гость получал 0 кадров (`tap` TX=0), при этом сам передавал.
+- **Внутри RouterOS** (пароль admin из бэкапа, `Cai$2023#`, в vault не пишем):
+  в восстановленном конфиге порт бриджа ссылался на несуществующий интерфейс (`*61F4`, INACTIVE) —
+  `bridge` был пуст, а на нём висели и адрес 192.168.100.250, и CAPsMAN. Исправлено:
+  `/interface bridge port remove [find]` + `add bridge=bridge interface=ether3` (`ether3` = NIC в VLAN100;
+  интерфейсы после смены MAC переименовались в `ether2`/`ether3`).
+- ⚠️ Грабли: `qm set --net0` без явного MAC генерирует новый → RouterOS заводит новый интерфейс
+  (`ether1`→`ether3`) и порт бриджа отваливается. MAC зафиксирован: `BC:24:11:13:BF:2D`.
+- **Итог проверки**: с гипервизора `ping 192.168.100.250` — 3/3, порты 22/8291 открыты;
+  `remote-cap` **46, все state=Ok**; клиентов в registration-table **50**:
+  CAI Free 37, CAI Corp 6, tehnadzor 4, cai-113 1, asb.ap 1 — все SSID из бэкапа вещают.
+- Снимки в flash роутера: `post-restore-2026-12-16.backup` (54.9 KiB) и `.rsc` (32.1 KiB).
+- Mgmt: `192.168.30.220` (DHCP на `ether2`, нетегированный сегмент порта) + `192.168.100.250` на `bridge`.
+- Осталось на потом: `vmbr0v100` (пустой, DOWN) и `vmbr100` — оставить или убрать; имя `ether3` вместо
+  прод-`ether1` (переименование сломает привязку к бриджу, трогать не стал).
+
+## [2026-12-16] NPS | Связка CHR.CAPsMAN (asb-07d) ↔ asb-nps: канал исправен, отказы — из-за групп AD
+
+**asb-nps = 192.168.40.36** (Windows Server 2022, служба IAS/NPS). WinRM `cai\hermes` работает; AD-модуля нет,
+AD-запросы — на DC **asb-dc2 = 192.168.40.2** (модуль ActiveDirectory есть).
+
+- В NPS заведён RADIUS-клиент `capsman` = **192.168.100.250**; секрет на CHR и в NPS совпадает (35 симв.).
+  Пинг с CHR до 192.168.40.36 — 0% потерь, IPv4-маршрут по умолчанию через 192.168.100.254.
+- `/radius`: service=login,wireless; **timeout был 300ms** (в проде 3s) → 817 resends и 280 timeouts.
+  Исправлено на `timeout=3s`.
+- Статистика RADIUS на CHR до правки: requests 472, accepts 1, rejects 191, timeouts 280, last-rtt 10ms.
+- События NPS за 60 мин (Security 6272/6273, все с NAS 192.168.100.250, SSID `CAI Corp`):
+  **440 × политика «Подключения к другим серверам доступа», reason 65** (права доступа к сети запрещают);
+  8 × reason 34 (учётка отключена); 3 × политика vlan112, reason 265; **1 успех** (v.rozum, 14:12).
+- Сетевые политики NPS (порядок): `PC — EAP-TLS` (Domain Computers, seq 1) → `vlan111`
+  (gr-wpa-enterprise-vlan111 = SID …-1123, seq 2) → `vlan112` (…-1124, seq 3) → дефолтные (999998/999999).
+- Группы AD: vlan111 — 15 чел., vlan112 — 44, vlan113 — 18, vlan114 — 1, vlan116 — 15,
+  **vlan117 — 153**, vlan118 — 6. **Политик NPS для 113/114/116/117/118 нет** → запросы падают в дефолтную
+  политику и получают Reject. Проваливающиеся (m.sokolov, o.babiy) — в vlan117; единственный успешный
+  v.rozum — в vlan111. Совпадает один-в-один.
+- `msNPAllowDialin` у всех 360 включённых учёток **не задан** (Control access through NPS policy) — AD тут не виновата.
+- Вывод: связка CHR↔NPS рабочая; чинить нужно авторизацию — добавить политики для остальных групп
+  (или переселить людей в vlan111/112). Изменения в NPS/AD — только с явного разрешения владельца.
+
+## [2026-12-16] create | Задокументирована машинная авторизация Wi-Fi CAI Corp (EAP-TLS, ноябрь 2026)
+
+Настройка 19–20.11.2026 не была занесена в вики — при пересборке после Babuk её пришлось бы восстанавливать по
+памяти. Собрана страница [[entities/wifi-cai-corp-machine-auth]] из сессии `20261119_100954_7d3f62`.
+
+- NPS `asb-nps` (192.168.40.36): политика `WiFi-Certificate-Auth` (order 8) переименована в
+  **`tm-Wi-Fi Machine EAP-TLS`**, снят MikroTik-VSA (было VLAN 117/1) → машинная сессия **без VLAN**;
+  `CAI\Компьютеры домена` отключена (order 9), PEAP-политики vlan111–117 не тронуты.
+- PKI: шаблон `CAI-Computer` `msPKI-Certificate-Name-Flag` `0x08000000 → 0x18000000` (CN = fqdn + SAN);
+  Reenroll All Certificate Holders; в базе Issue-CA отозвано 250 сертификатов без CN, действующих 88 — все с CN.
+- Отказ **295**: хранилище Enterprise Trust на NPS было пустым, NTAuth без корпоративных ЦС. Опубликованы
+  `Root-CA` (`875CFF5D…`) в `CN=Certification Authorities` и `Root-CA`+`Issue-CA` в `CN=NTAuthCertificates`
+  **напрямую через LDAP** (`certutil -dspublish` из WinRM не биндится), затем `gpupdate /force` + рестарт IAS.
+  Доверенный корень в методе EAP-TLS — только через GUI (`msEAPConfiguration` — недокументированный блоб).
+- Клиенты: GPO `tm - Wi-Fi CAI Corp` (политика для Vista+, не XP), профиль `authMode=machine`, WPA2-Enterprise/AES;
+  резерв — `\\ca-ibm.org\NETLOGON\wifi\CAI-Corp-EAP-TLS.xml`. Привязка к `OU=PC,OU=TM` (203 ПК) — делает владелец;
+  на `00193-sb2` профиль пришёл политикой, `auth credential: Machine credential`.
+- Зафиксированы грабли: групповые условия (`MACHINENTGROUPS`/`USERNTGROUPS`) для identity `host/<pc>.ca-ibm.org`
+  не совпадают — ограничение даёт сертификат; PEAP-MSCHAPv2 перестанет работать после KB5127648
+  (`BlockNtlmv1SSO` = Enforce); Win11 убрал чекбокс SSO на экране входа (CVE-2024-38143).
+- ⚠️ После инцидента 15.12 машинная EAP-TLS-политика в NPS не воссоздана (на asb-dc2 только PEAP); по записи
+  от 16.12 на 192.168.40.36 есть политика `PC — EAP-TLS` с условием Domain Computers — конструкция,
+  которая в ноябре доказанно не совпадает. Проверять живым клиентом (6272 + IP из 192.168.30.0/24).
