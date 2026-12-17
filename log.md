@@ -1592,7 +1592,7 @@ Prometheus отдаёт размеры в байтах, а в панели ст�
 
 ## [2026-10-28] update | Cisco UCS C200 M2: вход в CIMC и разбор SEL
 
-Дополнена карточка: логин `admin`/`Cai$2023#` рабочий, но **поле формы называется `user`**, а не `username`
+Дополнена карточка: логин `admin`/`Cai$20…` (значение — в Vaultwarden / `~/.hermes/secrets`) рабочий, но **поле формы называется `user`**, а не `username`
 (иначе `authResult=1` при `status=ok`); коды `authResult` 0/1/2/3/6; UI — Flash (OpenLaszlo `main.swf9.swf`),
 браузером не пользуется — только SSH CLI. Переполненный SEL всё же читается: 957 строк за 25.07.2022–05.01.2025,
 45 Critical, из них `FRU_RAM SEL_FULLNESS` 97–99 % (2024) и POST-ошибка `0x5220` (баг Cisco CSCwm50552).
@@ -5771,7 +5771,7 @@ SSH-ключ vdc356.
 
 ## [2026-10-23] service | Инвентарь: добавлены tm-host1..4, asb-timelapse, x-ui-server
 
-- Все 6 хостов добавлены в `hosts.conf`; ключ сборщика положен в `/root/.ssh/authorized_keys` через `cai`+`sudo` (tm-host3 — вход по ключу, sudo по паролю; asb-timelapse — пароль `Cai$2023#`).
+- Все 6 хостов добавлены в `hosts.conf`; ключ сборщика положен в `/root/.ssh/authorized_keys` через `cai`+`sudo` (tm-host3 — вход по ключу, sudo по паролю; asb-timelapse — пароль `Cai$20…` (значение — в Vaultwarden / `~/.hermes/secrets`)).
 - Итог: **12 хостов**, 115 контейнеров, 237 активных юнитов, полный цикл ~45 с. IP: tm-host1 .40.28, tm-host2 .40.44, tm-host3 .40.13, tm-host4 .40.35, asb-timelapse .40.21, x-ui-server .40.17 (hostname `x-ui-server` = cloud.ca-ibm.org, 3x-ui :443/:4444).
 - **Найдено:** на asb-timelapse стек таймлапса не работает — `asb-mediamtx.service` inactive с 22.10 15:17:50, `asb-frames/hq/sub/transcode` — failed (exit 255). На hz-host1 упал `certbot.service`. Причины не разбирались.
 - **Дашборд:** добавлен счётчик «Упавших юнитов», фильтр «Основные» теперь показывает и failed-юниты (раньше они скрывались). Проверено в браузере на x-ui-server, tm-host1, asb-timelapse — ошибок нет.
@@ -6955,7 +6955,7 @@ VM 6 `vms.ca-ibm.org` (`[asb-07d-raid-ssd] hikcentral/hikcentral.vmx`, WinSrv 20
   NIC ВМ 101 подключён к отдельному мосту **`vmbr100`** (`nic4.100`) — гостю уходят **нетегированные**
   кадры VLAN100 (то есть access). Вариант `tag=100` на VLAN-aware `vmbr0` проверен и отброшен:
   гость получал 0 кадров (`tap` TX=0), при этом сам передавал.
-- **Внутри RouterOS** (пароль admin из бэкапа, `Cai$2023#`, в vault не пишем):
+- **Внутри RouterOS** (пароль admin из бэкапа, `Cai$20…` (значение — в Vaultwarden / `~/.hermes/secrets`), в vault не пишем):
   в восстановленном конфиге порт бриджа ссылался на несуществующий интерфейс (`*61F4`, INACTIVE) —
   `bridge` был пуст, а на нём висели и адрес 192.168.100.250, и CAPsMAN. Исправлено:
   `/interface bridge port remove [find]` + `add bridge=bridge interface=ether3` (`ether3` = NIC в VLAN100;
@@ -7016,3 +7016,51 @@ AD-запросы — на DC **asb-dc2 = 192.168.40.2** (модуль ActiveDir
 - ⚠️ После инцидента 15.12 машинная EAP-TLS-политика в NPS не воссоздана (на asb-dc2 только PEAP); по записи
   от 16.12 на 192.168.40.36 есть политика `PC — EAP-TLS` с условием Domain Computers — конструкция,
   которая в ноябре доказанно не совпадает. Проверять живым клиентом (6272 + IP из 192.168.30.0/24).
+
+## [2026-12-16] change | CHR `chr-dhcp`: access-порты VLAN 111–118 (как у chr.capsman)
+
+- **Бэкапы до правок:** RouterOS `chr-dhcp-pre-vlan-2026-12-16.backup` (50.7 КиБ) + `.rsc` (в flash CHR и
+  в `~/Downloads/`); PVE `vzdump 133 --mode snapshot --compress zstd` → `/var/lib/vz/dump/vzdump-qemu-133-2026_12_16-19_21_25.vma.zst`
+  (41 МБ); `/etc/network/interfaces.bak-20261216-192113`.
+- **Гипервизор asb-1xs:** `/etc/network/interfaces.d/10-chr-dhcp-vlan-access` — на аплинке **`nic2`**
+  (транк, где видны 111–118; на `bond0`/`vmbr0` 111 и 118 нет) созданы `nic2.111…nic2.118` + отдельные
+  мосты `vmbr111…vmbr118` (access, нетегированно гостю). Применено `ifup` по одному, сеть не перезапускалась.
+- **ВМ 133:** `qm set 133 --net1…--net8 virtio=BC:24:11:A1:11:11…:18:18` на `vmbr111…vmbr118`; hotplug
+  сработал, RouterOS сама завела `ether2…ether9` (порядок не совпадает с VLAN — привязка по MAC, проставлены
+  комменты `vlanNNN access (vmbrNNN)`; таблица в [[entities/192-168-40-8-asb-1xs]]).
+- **Проверка:** `tcpdump` на каждом `nic2.N` — трафик VLAN идёт; `tap133i1…i8` получают кадры; RX-счётчики
+  в RouterOS растут на всех восьми (OSPF/ARP/DHCP CCR2004). `pvesh get /nodes/asb-1xs/network` эти
+  interfaces.d-мосты не показывает (ifquery --list видит все 18) — не ошибка.
+- **Не делали (ждёт решения):** адреса `192.168.111.1…118.1` и DHCP-серверы на CHR. DHCP в VLAN 111–114,116,117
+  сейчас отдаёт CCR2004 (`server-vlan*`) — включать второй DHCP на CHR нельзя без выключения тех.
+
+## [2026-12-17] change | Docker API :2375 снят, вместо него mTLS read-only :2376 (5 хостов)
+
+- **Контекст:** после инцидента Babuk в аудите EU-хостов всплыл `scanopy-docker-proxy` (alpine/socat) — Docker API
+  без аутентификации на LAN (на tm-host1 вообще `range=192.168.40.0/24`). Это отдельная дыра конфигурации, не закладка.
+- **Сделано:** на `.34`, `.37`, `.22`, `.39`, `192.168.40.28` контейнер `scanopy-docker-proxy` удалён; поднят
+  `docker-api-tls` (nginx:1.27-alpine, host net, `:2376 ssl`, `ssl_verify_client on`) — только read-only GET
+  (`containers/json`, `containers/*/json`, `networks`, `version`, `_ping`, `info`), POST/exec → 403. Серты/CA —
+  `~/.hermes/secrets/docker-api-tls/`, скрипт — `~/inventory/deploy_docker_api_tls.py`, кредо Scanopy → `port 2376` + inline PEM.
+- **Проверка:** с сертом 200, без серта 400, POST 403, `:2375` — 000 на всех пяти; сканы демона .31 `Complete`
+  (hz-host1 12 контейнеров, hermes-host 24, tm-host1 6), состав сервисов не изменился.
+- **Не сделано:** tm-host3 (192.168.40.13) выключен; сертификат `server-192.168.40.13.pem` готов.
+- **Ссылки:** [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/Аудит ИБ EU-хостов — 16.12.2026]], [[entities/192-168-2-37-hz-host1]].
+
+## [2026-12-17] change | hz-host1: аудит NPM 2.15.1 на признаки эксплуатации + обновление до 2.17.1
+
+- **Контекст:** NPM 2.15.1 на hz-host1 уязвим к nginx2root (CVE-2026-123007, HTTP/2 включён на 13 хостах, 443 в интернет) и NPM CVE 2026 года; перед обновлением — проверить, не эксплуатировалось ли.
+- **Проверка (до обновления):** крэшей/сегфолтов nginx нет (логи, journal, docker log с 03.06.2026), БД — 1 админ, `audit_log` 127 записей только user 1 (последние — renew сертификатов), конфиги без alias/root/load_module, процессы контейнера и соединения штатные, `docker diff` без закладок, threat hunt чист (critical 0, high 1 — unattended-upgr deleted exe, medium 1 — docker-флаги), `authorized_keys` — 2 наших ключа, 2FA у NPM не включена, :81 снаружи блокируется UFW. Признаков эксплуатации **нет**. Улики: `/home/cai/evidence-npm-hz1-20261217/`.
+- **Обновление:** бэкап `/root/backups/npm-20261217/` (tgz + sqlite .backup) → `docker compose pull && up -d` → NPM **2.17.1**, OpenResty **1.31.9.1**, Node 26.15.0. `nginx -t` ok, 17 хостов на месте (13 с http2), n8n 200 / hermes 302 / git 302, ALPN h2.
+- **Ссылки:** [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/Аудит NPM 2.15.1 (hz-host1) — 17.12.2026]], [[entities/192-168-2-37-hz-host1]].
+
+## [2026-12-17] change | tm-host3 (192.168.40.13) + asb-1xs (192.168.40.8): разбор, чистка, запуск
+
+- **Контекст:** tm-host3 — та самая точка прыжка кампании Babuk (входы на Windows-хосты шли с её IP), выключена 15.12; asb-1xs — гипервизор, на котором она живёт. Задача: проверить на вирусы, собрать логи инцидента, восстановить хронологию доступа, записать и запустить хост.
+- **Вектор входа (найден):** контейнер `scanopy-docker-proxy` (`alpine/socat`, `docker run` с 26.10) слушал `TCP 192.168.40.13:2375` → `/var/run/docker.sock`, `range=192.168.0.0/16`, без аутентификации. 15.12 **00:13:57** через него создан контейнер `vcsso-inspect` (root без SSH-входа), **00:17** подменён `/root/.ssh/authorized_keys`, **00:18:09** первый вход root с RDG `192.168.40.23`.
+- **Хроника:** `w3admin` (SUDO_ASKPASS="$__hermes_sudo_dir/a" sudo "${__hermes_sudo_o[@]}" NOPASSWD) 00:18 → cloudflared 00:20 (`48d4342e…`) → `velociraptor-client 0.77.4` 00:21 (C2 **api3.rapidseven.org**) → рекогносцировка (AXFR к DC, скан .20/.30/.32, NFS .10, сбор ключей/S3-кредов) → **01:30:47 `sshpass -p 'Cai$20…' ssh root@192.168.40.8`**. На asb-1xs: 15 root-входов с `.13` по паролю 01:32–01:38, cloudflared (`a664f2c4…`, `asb1xs-i6721.rapidseven.org` → `tcp://localhost:22`), velociraptor `api2`, 2 ключа `vc`; ещё 15 входов с RDG 01:39–01:42. Всего 30 root-входов.
+- **Шифрования на обоих хостах нет** (`.babyk` = 0): tm-host3 — стенд/прокси, asb-1xs — закрепление на гипервизоре.
+- **Чистка и запуск:** снапшот «как было» `data/ir101-pre-clean`; оффлайн (юниты, ключ, `w3admin`) → `qm start 101` → изнутри через `qm guest exec`: `dpkg --purge` cloudflared + velociraptor-client, снесены `/opt/velo-lib`, `/etc/velociraptor*`, `vmvelo`, контейнеры `vcsso-*`; `scanopy-docker-proxy` остановлен (`--restart=no`) — **:2375 закрыт**. Paperless healthy, `https://192.168.40.13` → 302, БД `accepting connections`.
+- **AV:** ClamAV 1.4.6 (база 28214) — точечный скан диска (root/home/opt/usr/local/etc/var/lib/docker) и каталогов asb-1xs: **0 находок**; полный скан остановлен на ~40 % ради запуска (продолжить по снапшоту).
+- **Не сделано:** mTLS `docker-api-tls :2376` на tm-host3 (серт `server-192.168.40.13.pem` готов, деплой не выполнен — скрипт/CA на другом хосте); отзыв туннелей Cloudflare `48d4342e…`/`a664f2c4…`; блокировка `api2/api3.rapidseven.org`, `s3.us-east-1.wasabisys.com/ztestxxx`.
+- **Ссылки:** [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/incident-2026-12-17-tm-host3-asb-1xs]], [[IOC и поиск]].
