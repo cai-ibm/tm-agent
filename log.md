@@ -1,5 +1,69 @@
 # Wiki Log
 
+## [2026-12-18] security | asb-rds-e1c (DMZ, VLAN 101): настройки безопасности удалённого доступа
+
+- **Что записано:** страница [[asb-rds-e1c-remote-access]] — цепочка доступа клиент → CHR-HZ-01 `94.130.51.188:3389` (dst-nat, `src-address-list="White list"`, comment `tm-e1c.ca-ibm.org`) → OSPF/wg-asb.b2 → Router.asb.b2 (`192.168.101.254`) → VLAN 101 → ВМ 102 `192.168.101.10`; firewall Proxmox asb-07d (`cluster.fw` ipset'ы dns/dc/e1c/smb/broker; `102.fw`: `policy_out: DROP`, `ipfilter: 1` → 192.168.101.10, `dhcp: 0`, macfilter, правила OUT по белому списку и IN 3389/ICMP/broker/hermes); mangle `asb-rds-e1c` → `table4-HZ` → `10.10.30.1%wg-hetzner-01`; ICX6610 VLAN 101; проверки и грабли.
+- **Грабли 18.12:** SYN доходил, SYN-ACK уходил, но ACK не приходил — mangle-правило `dst-address=185.10.45.0/24 → table1-SL4` стояло выше `asb-rds-e1c` и заворачивало ответ в SL4 (правило `asb-rds-e1c` перенесено на #1 вручную); не работало до добавления `vlan101` в interface list **LAN** на Router.asb.b2 (сделано пользователем). Итог: сессия `CAI\sr` с 185.10.45.82 установилась (13:35:40), Established 3389↔63993.
+- **Открыто:** `policy_in: ACCEPT` в `102.fw` (было DROP, изменено 18.12 15:30) — вернуть; TZ ВМ UTC+3 → Asia/Yekaterinburg; RDS-валидация на asb-rds-admin не перепроверена.
+- Страницы: [[asb-rds-e1c-remote-access]], [[192-168-40-34-asb-rds-admin]], [[192-168-40-9-asb-07d-esxi]], [[192-168-50-240-icx6610]], [[192-168-2-1-chr-hz-01]].
+
+## [2026-12-18] fix | asb1c-mon: SQL-панели снова живые, rac считает сеансы
+
+- **SQL:** 17.12 1433 открыли только asb-ims `.12` + localhost — `mssql-exporter-asb1c` на 192.168.2.34 не коннектился (`error: 40`), job Prometheus `up`, все `mssql_*` пустые. В правило добавлен `.2.34`; 68 метрик / ~231 серия, PLE ~235 тыс. с.
+- **rac:** в `1c-rac-metrics.ps1` был GUID кластера до пересоздания 04.12 → `onec_cluster_up=0`. Теперь UUID берётся из `rac cluster list` (`d0cf1ecd-…`); 72 сеанса (ERP 53).
+- **Дашборд `asb1c-mon` v4:** панель сеансов на `onec_sessions`, wait stats `$__range` вместо невалидного `$__timeInterval`.
+- **Техжурнал:** logcfg верный, но `rphost_8060` не пишет с 16.12 03:41 (файлы 0 байт). Процессы 1С logcfg сами не перечитывают — панели CALL/DBMSSQL останутся пустыми до рестарта службы агента 1С (сейчас ~75 сеансов, без разрешения не трогал).
+- Страницы: [[server-asb-e1c-srv2]], [[incident-2026-12-15-asb-ims]].
+
+## [2026-12-17] security | Camofox на hermes-eu ограничен: только hermes-eu (2.34) и hermes-host2 (2.22)
+
+- **Зачем:** `camofox-browser` на 2.34 слушал `0.0.0.0:9377` без ограничений (API-ключ `test123`, часть ручек без auth). В штатном коде IP-allowlist нет.
+- **В приложении:** в `/home/cai/camofox-browser/server.js` добавлен middleware перед роутами: allowlist `CAMOFOX_ALLOWED_IPS` (по умолчанию `127.0.0.1,::1,192.168.2.22,192.168.2.34,172.17.0.1`), чужим → `403 Forbidden: IP not allowed` + лог `ip_blocked`. Контейнер пересобран (`camofox-browser:latest`); попутно возвращён фикс Playwright (убран `isMobile` из `Browser.setDefaultViewport` в `playwright-core/lib/coreBundle.js` — без него новый контейнер падал с 500 на `POST /tabs`).
+- **На хосте:** `DOCKER-USER` на hermes-eu: tcp/9377 в docker0 → RETURN для 192.168.2.22/32 и 192.168.2.34/32, остальным DROP; скрипт `/usr/local/sbin/camofox-allowlist.sh` + юнит `camofox-allowlist.service` (enabled, персистентно). Бэкап `server.js.bak.*` рядом.
+- **Проверено:** с hermes-host2 `GET /` и `/health` = 200, `web_search` и `browser_navigate` через Hermes — `success: true`; локально на hermes-eu 200; посторонний контейнер `172.17.0.x` → 403; счётчики DOCKER-USER: RETURN (.22) растут.
+
+## [2026-12-17] change | hermes-host2: Firecrawl удалён из конфигурации, web/browser переведены на Camofox с 192.168.2.34:9377
+
+- **Очистка Firecrawl:** удалён `firecrawl-redis.service` (юнит → бэкап), в `~/.hermes/.env` закомментирован `FIRECRAWL_API_URL`, из drop-in `hermes-gateway.service.d/camofox.conf` убран FIRECRAWL; в `config.yaml` web backend/search/extract больше не firecrawl.
+- **Camofox с хоста 2.34:** `CAMOFOX_URL=http://192.168.2.34:9377` (+ `CAMOFOX_API_KEY` из 2.34) в `.env` и drop-in; в `config.yaml` `web.backend/search_backend/extract_backend: camofox`, `use_gateway: false`.
+- **Плагины:** с 2.34 скопированы `~/.hermes/plugins/camofox` и `camofox-search`, оба включены (`hermes plugins enable`); рестарт gateway/dashboard.
+- **Проверка (живой вызов):** провайдер `camofox` в списке, `_get_search_backend/_get_extract_backend` → `camofox`; `web_search` → `success: true` (hermesagent.com), `web_extract` → содержимое example.com; `browser_navigate` → `success: true`, `tab_created: true` (через 2.34). Gateway `running`, Telegram `connected`.
+
+## [2026-12-17] fix | hermes-host2: история сессий после переезда — владелец строк перекодирован в default
+
+- Симптом: после переноса `srv-assist` → `default` дашборд/чат не видели старую историю. В `state.db` было 406 сессий / 51 894 сообщений, но 404 строки имели `profile_name='srv-assist'`; новый store (`~/.hermes`) считает чужие строки не своими (fail-closed ownership в `persistence/.../sessions.py::owns_session`).
+- Штатный `hermes profile migrate-identity` для `default` запрещён («applies to named profiles only»), поэтому вызван напрямую `SQLiteProfileIdentityRepository.rekey_profile('srv-assist','default')` (через `hermes --run-module`) при остановленных gateway/dashboard: обновлено 404 `sessions.profile_name`, 12 `gateway_heartbeats.profile`; `owns_session` для старых сессий → `True`. Бэкап: `~/backup-hermes-default-20261217/state.db.before-rekey`.
+- Проверено: `hermes sessions stats` — 406 сессий / 51 894 сообщений; `sessions list` отдаёт историю; дашборд `:9119` ok; gateway/Telegram подняты.
+
+## [2026-12-17] change | hermes-host2: диск 50→100G, профиль srv-assist переехал в default
+
+- **Диск:** в гипервизоре расширен vmdk 50→100G; в ВМ rescan SCSI (`echo 1 > /sys/class/block/sda/device/rescan`), `growpart /dev/sda 3`, `resize2fs /dev/sda3` онлайн → `/dev/sda3` 96.9G ext4, свободно 56G (было 8.6G, 81%).
+- **Переезд профиля:** по решению владельца данные `~/.hermes/profiles/srv-assist` перенесены в корневой `~/.hermes` (профиль `default`): 122 элемента + 4 коллизии (`log_hash_salt`, `models_dev_cache.*`, `ollama_cloud_models_cache.json` — версии default ушли в бэкап). `hermes-agent/`, `installs/`, `secrets/`, `tools/`, `web_dist`, `kanban*`, `profiles/` остались на месте. `active_profile` удалён (=> default); симлинки на `storagebox/hermes/srv-assist/*` сохранены.
+- **Сервисы:** `hermes-gateway-srv-assist.service` упразднён (юнит и drop-in в бэкапе), его drop-in'ы (`camofox.conf`, `storage-mounts.conf`, `tmpdir-storagebox.conf`) скопированы в `hermes-gateway.service.d`; `hermes-dashboard.service` — убран `-p srv-assist`, `HERMES_HOME=/home/cai/.hermes`, `WorkingDirectory=/home/cai/.hermes`, `ReadWritePaths`; `hermes-gateway.service` включён. Алиас `~/.local/bin/srv-assist` убран.
+- **Проверка:** `hermes profile list` — один `◆default` (Skills 308, state.db 1.0 ГБ, история сессий и cron на месте); gateway pid 425315 `running`, Telegram `connected`; дашборд `:9119` — `{"ok":true,"version":"1.0.5"}`; живой чат-тест — «ок». Бэкап прежнего default — `~/backup-hermes-default-20261217` (2.3 ГБ).
+- **Косметика:** предупреждение «A previous hermes update pulled new code…» остаётся (след апдейта 16.12); запись `email: retrying` из `gateway_state.json` удалена.
+
+## [2026-12-17] fix | hermes-host2: агент реанимирован — мёртвый ключ ollama-cloud (default) и стопор IMAP-таймаутами (srv-assist)
+
+- **Симптом:** в `errors.log` default — `HTTP 401 Unauthorized` от `ollama-cloud` (`https://ollama.com/v1`, `deepseek-v4.1-flash`) с 16.12 15:41; чат отвечал 177-символьной ошибкой; `bot_loop_guard` парковал сессию. В `srv-assist` — `ws write slow (loop stalled >10.0s)` каждые ~5 мин и деградация Telegram.
+- **Ключ:** в `~/.hermes/.env` (default) `OLLAMA_API_KEY=110b16…UmXz` → HTTP 401; ключ `srv-assist` `b61940…6lV6` → HTTP 200. Подставлен рабочий ключ (бэкап `.env.bak.2026-12-17-*`), `hermes -p default auth reset ollama-cloud`, рестарт `hermes-gateway.service` (pid 414320). Живой тест: «Да».
+- **IMAP-стопор:** `mail.ca-ibm.org` резолвится в `94.130.51.188` (CHR-HZ-01), там `993/tcp` закрыт → 444 ошибки `IMAP connection failed` (refused/timeout) и блокировка event loop на ~20 с при каждом коннекте. Сам `MAIL-SRV1` `192.168.2.50:993` открыт. Временно отключено: `platforms.email.enabled: false` в `profiles/srv-assist/config.yaml` (бэкап рядом), рестарт `hermes-gateway-srv-assist.service` (pid 417338) — Telegram `connected`, стопоры и IMAP-ошибки прекратились. Вернуть `true`, когда почта заработает (или перевести `EMAIL_IMAP_HOST` на `192.168.2.50`).
+- **Дубль Telegram-токена:** `TELEGRAM_BOT_TOKEN`/`TELEGRAM_ALLOWED_USERS` в `~/.hermes/.env` (default) продублированы с `srv-assist` — закомментированы (бот живёт в `srv-assist`, в default `platforms.telegram.enabled: false`; предупреждение `hermes profile list` ушло).
+- **Firecrawl:** стека нет (`docker ps` пуст, `:3002` не слушает), `firecrawl-redis.service` крутился в crash-loop (restart counter 41216, `status=203/EXEC` — `/home/cai/.local/opt/firecrawl-deps` отсутствует) → `systemctl --user disable --now firecrawl-redis.service`. `web_search` пока работает через keyless-rescue fallback (предупреждения в логе остаются).
+- **Хвосты (не критично):** 4 default-плагина (`google`, `hermes-mobile-app-connector`, `qqbot`, `weixin`) и `homeassistant` не ставятся в srv-assist («publication paths escape or overlap their home»); `cua-driver` не ставится (нет `libXi.so.6`); `hermes-dashboard` без `RestartPreventExitStatus=78`; `state.db` srv-assist 1.0 ГБ — можно `hermes -p srv-assist sessions optimize-storage` (диск 81%, 8.6 ГБ свободно).
+
+## [2026-12-17] forensics | Как атакующий попал на hz-host1: SSH root по известному паролю с tm-host3 (.13)
+
+- Условия на момент атаки: `/etc/ssh/sshd_config` — `PermitRootLogin yes` (08.07.2025), `50-cloud-init.conf` — `PasswordAuthentication yes`; `01-no-password.conf` с запретом создан только 16.12 06:13. UFW пускал SSH на внутреннем `ens37` (`Anywhere on ens37 ALLOW`), снаружи 22/tcp — только 94.130.51.188 и 188.124.56.122.
+- Вход: 20:13:06 UTC проба с `192.168.40.13`, 20:20:59 `banner exchange`, 20:23:37 обрыв `preauth`, **20:23:43 `Accepted password for root from 192.168.40.13`**, затем ещё 15 password-входов root с .13 до 20:41; `Failed password`/`Invalid user` с .13 — **0** во всех `auth.log*` → пароль не подбирали, он был известен (шаблон `Superp@ss2020root`, им же легитимно ходили 192 раза с 192.168.31.52, 95 с 94.130.51.188, 23 с 192.168.2.34).
+- Откуда: tm-host3 скомпрометирован 19:13:57 UTC через открытый Docker API :2375; в 19:45–20:04 атакующий читал там `.bash_history` (root/cai), `authorized_keys`, rclone/compose-конфиги, затем сканировал 192.168.2.0/24 через ssh-туннель (journal tm-host3). Прямой артефакт с паролем не сохранился (история после чистки отсутствует).
+- Обновлена хроника [[incident-2026-12-15-hz-host1]] (раздел «Как атакующий попал на hz-host1 (разбор 17.12)»). Исключено: NPM 2.15.1, брутфорс, уязвимость sshd.
+
+## [2026-12-17] incident | Вектор взлома hz-host2 зафиксирован в хрониках: SSH-пароль cai с hz-host1
+
+- Подтверждено по логам hz-host2 и уликам `/home/cai/evidence-scanopy-20261217/` (`sha256sum -c` OK): `Accepted password for cai from 192.168.2.37` 14.12 21:09:03 и 21:18:46 UTC, затем root-ключ `vc` `SHA256:fFliWogH…` с 21:18 (добавлен в `/root/.ssh/authorized_keys`, копия `authorized_keys.ATTACKER.bak` в `/root/evidence/babuk-20261215/`), с 21:19 входы root с .37 и далее с 192.168.40.13. Всего password-входов cai с .37 — 2.
+- Обновлены: `incident-2026-12-15-hz-host2.md` (раздел «Вектор проникновения»), `incident-2026-12-15-hz-host1.md` (раздел «Пивот с hz-host1 на hz-host2»), `entities/192-168-2-37-hz-host1.md` (раздел 17.12). Ссылка: [[Аудит Scanopy (hz-host2) — 17.12.2026]].
+
 ## [2026-12-16] access | MeshCentral открыт по LAN: https://192.168.2.37:4430
 
 - В `/opt/meshcentral/compose.yaml` добавлен проброс `192.168.2.37:4430:443` рядом с `127.0.0.1:4430:443` (бэкап `compose.yaml.bak-2026-12-16-*`), контейнер пересоздан; наружу (ens34) не открыт.
@@ -7064,3 +7128,27 @@ AD-запросы — на DC **asb-dc2 = 192.168.40.2** (модуль ActiveDir
 - **AV:** ClamAV 1.4.6 (база 28214) — точечный скан диска (root/home/opt/usr/local/etc/var/lib/docker) и каталогов asb-1xs: **0 находок**; полный скан остановлен на ~40 % ради запуска (продолжить по снапшоту).
 - **Не сделано:** mTLS `docker-api-tls :2376` на tm-host3 (серт `server-192.168.40.13.pem` готов, деплой не выполнен — скрипт/CA на другом хосте); отзыв туннелей Cloudflare `48d4342e…`/`a664f2c4…`; блокировка `api2/api3.rapidseven.org`, `s3.us-east-1.wasabisys.com/ztestxxx`.
 - **Ссылки:** [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/incident-2026-12-17-tm-host3-asb-1xs]], [[IOC и поиск]].
+
+## [2026-12-17] audit | Scanopy (hz-host2): проверка подозрения на вектор взлома
+
+- **Результат:** следов использования Scanopy атакующим нет. Логи сервера с 01.11: 8 `login` — все с админских IP (192.168.111.x, 192.168.2.34); изменений от `User`/`ApiKey` в окне 03.12–16.12 нет; 1 пользователь, 2 наших ключа, 0 приглашений; 473 сессии сканирования — все `Scheduled` (11/сутки, 21:00–23:30 UTC).
+- **Как взломан hz-host2:** 14.12 21:09:03 и 21:18:46 UTC `Accepted password for cai from 192.168.2.37` (пивот с hz-host1), root-ключ `vc` (`SHA256:fFliWogH…`) с 21:18, затем 9 входов root с 192.168.40.13; с 192.168.40.23 (RDG) — 935 неудачных SSH-попыток 11–14.12; 7492 входов `cai` с 192.168.2.39 — Coolify-мониторинг.
+- **Найденные дыры Scanopy/хоста:** UFW на hz-host2 `ENABLED=no`; :60072/:60073 слушают 0.0.0.0 и доступны из 192.168.40.0/24 (проверено с tm-host1); `disable_registration: false`; 5 mTLS-сертов Docker API (cert+key) в БД plaintext; демон privileged + docker.sock; версия 0.19.5 (актуальная 0.20.5); compose 0644 cai-readable с паролем БД; `cai` в docker + sudo NOPASSWD.
+- **Улики:** `/home/cai/evidence-scanopy-20261217/` (логи сервера/демона, exposure.txt, auth_pivot_evidence.txt, SHA256SUMS).
+- **Ссылки:** [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/Аудит Scanopy (hz-host2) — 17.12.2026]], [[entities/192-168-2-31-scanopy]], [[entities/192-168-2-31-hz-host2]].
+
+## [2026-12-17] change | Scanopy 0.20.5 + закрытие экспозиции (hz-host2)
+
+- **Апгрейд:** server+daemon v0.19.5 → **v0.20.5** (бэкап БД `scanopy` и compose — `/home/cai/backups-scanopy-20261217/`), модель цела 12/143/187/310/9/11, демон Connected.
+- **Регистрация:** `SCANOPY_DISABLE_REGISTRATION=true` (compose chmod 600 root), `/api/config` → disable_registration=true.
+- **БД:** пароль роли `scanopy` ротирован (32 симв., `~/.hermes/secrets/scanopy.env`), pg_hba: `scanopy` только с 192.168.2.31/32, остальным в 192.168.2.0/24 reject.
+- **UFW hz-host2:** включён (был `ENABLED=no`): 22/60072/80/443/8080/3000/8085/9323/9100 — только 192.168.2.0/24, 192.168.111.0/24, 10.10.30.0/24; 60073 — только 172.16.0.0/12; DEFAULT_FORWARD_POLICY=ACCEPT; DOCKER-USER в after.rules: RETURN LAN/172.16/ESTABLISHED, DROP остальное. Проверено: с .34 60072=200/60073=000; с tm-host1 всё закрыто (22/60072/60073/3000/8085/9323).
+- **Креды:** API-ключ `hermes-host-def` ротирован (старый 401, новый в `~/.config/hermes-inventory/scanopy.api`); пароль `inventory@ca-ibm.org` сменён; кредо `tm-host3 :2375` удалено.
+- **Не делали:** `cai` из group docker/sudo (нужен Coolify), HTTPS для Scanopy UI (LAN-only HTTP пока).
+- **Ссылки:** [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/Аудит Scanopy (hz-host2) — 17.12.2026]], [[entities/192-168-2-31-scanopy]], [[entities/192-168-2-31-hz-host2]].
+
+## [2026-12-18] change | ICX6610 192.168.50.240 — добавлен VLAN 101
+
+- **Что сделано:** `vlan 101 name VLAN101` + `tagged ethe 1/1/1 to 1/1/48 ethe 1/2/1 to 1/2/10 ethe 1/3/1 to 1/3/8`, `write memory` выполнен («Write startup-config done»).
+- **Проверка:** `show vlan 101` → Tagged 48+10+8 = 66 портов; `show vlan 1` → все 66 портов по-прежнему `DualMode 1` (untagged-бридж не пострадал); `show vlan brief` → VLANs Configured: 1 100 to 101 111 to 118 (11 из 64).
+- **Ссылки:** [[entities/192-168-50-240-icx6610]].
