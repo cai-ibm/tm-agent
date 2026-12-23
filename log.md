@@ -1,5 +1,352 @@
 # Wiki Log
 
+## [2026-12-22] change | mail-gw-eu: разбор mybluehost-спама; отключён mailspike-whitelist, GPT для ham, вес Spamhaus, композит
+
+- Письмо `0.0.2.399.1DD92369A30CCB6.0@alt.fnq.ker.mybluehost.me` (107.189.29.5) прошло с −0.30: mailspike whitelist (EXCELLENT −0.4) глушил Spamhaus для IP (в Zen 127.0.0.3), GPT пропускал при отрицательном счёте (allow_ham=false), аутентификация пройдена.
+- rspamd local.d: `rbl.conf` mailspike `enabled=false`; `gpt.conf` `allow_ham=true`; `groups.conf` RBL_SPAMHAUS_CSS 2→5, SBL 4→5; `composites.conf` `SPAMHAUS_LISTED` +4.0 (композит с GPT не сработал — GPT асинхронный).
+- Replay: GPT_SPAM 2.70 + RBL_SPAMHAUS_CSS 5.00 + SPAMHAUS_LISTED 4.00 = **11.80** → HOLD (порог 10).
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-22] remove | eu-exsi: eu-e1c отсоединён от eu-rds-srv и удалён с дисками
+
+- Снята буква E:, диск отцеплен от eu-rds-srv (unit 1), ВМ 16 снята с инвентаря (`vim-cmd vmsvc/destroy 16`), папка `nvme1/eu-e1c/` (`.babyk` 300 ГиБ + всё остальное) удалена.
+- nvme1: 373.5 → 570.1 ГБ свободно (+196 ГБ). В инвентаре 15 ВМ.
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+
+## [2026-12-22] change | eu-exsi: eu-rds-srv (ВМ 41) — C: расширен 90 → 150 ГБ
+
+- VMDK увеличен в гипервизоре; `rescan` в госте показал 150 GB. Recovery-раздел 705.7 МБ удалён (`reagentc /disable` → `delete partition override` → `Resize-Partition` до SizeMax).
+- C: 160 938 569 728 Б (149.9 ГиБ), свободно 118.96 ГиБ, Healthy. WinRE возвращён на C: (`reagentc /enable`).
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+## [2026-12-22] incident-fix | EspoCRM: приём почты info@ восстановлен (сломан с 15.12) + LDAP на eu-dc1
+
+- 🚨 Приём почты на info@interbudmontazh.ch не работал **с 15.12 04:50 UTC**: `Could not select IMAP folder … Connection timed out`. Причина — **split-horizon DNS на hz-host2**: DHCP давал `192.168.2.2` и `1.1.1.1`, resolved выбирал `1.1.1.1` → `mail.ca-ibm.org` → `94.130.51.188` (публичный relay, почтовые порты закрыты) вместо `192.168.2.50`.
+- ✅ Лечение: netplan `/etc/netplan/50-cloud-init.yaml` (`50-cloud-init.yaml.bak-20261222`) — `dhcp4-overrides: use-dns: false`, `nameservers: addresses: [192.168.2.2]`; `netplan apply`; в контейнере `mail.ca-ibm.org` → `192.168.2.50`. Через минуту `Check Group Email Accounts` = Success, почта пошла.
+- 🚨 Заодно: после Babuk DC переименован `gc-eu.ca-ibm.org` → **`eu-dc1.ca-ibm.org`** (192.168.2.2) — с 17.12 падала синхронизация AD и вход по LDAP (`getaddrinfo for gc-eu… failed`). `ldapHost` в `data/config.php` → `eu-dc1.ca-ibm.org` (бэкап `config.php.bak-20261222-ldaphost`), `clear_cache.php`, рестарт `espocrm-daemon`. `ldap_bind` из контейнера с `LDAPTLS_CACERT` — OK, состав группы gr-espocrm-access (5) читается; sync Job 10:40 = Success.
+- ⚠️ Восстановленный Exchange INBOX (192 письма) вернулся со старыми письмами с января-2026 под новыми UID (UIDVALIDITY 14 тот же); Espo, догоняя UID 335→665, затянул 126 старых писем (83 вложения, ~99 МБ). Владельцу нужны только новые → `fetch_data.lastUID.INBOX = 665` (UIDNEXT-1), 126 старых удалены физически (email, email_email_address, email_inbound_email, email_user, attachment + файлы `data/upload/<id>`, осиротевшие email_address). Оставлены 9 писем 17–22.12. Лог id: `data/deleted-backlog-20261222-104241.json`.
+- 📝 Навык `espocrm` (был в архиве 16.12) восстановлен → v1.2.0: SSH по ключу `~/.ssh/hz-host2_ed25519` (пароль cai ротирован), грабли DNS/DC/backlog. В репо — MR !2 (smoke.sh: SMOKE_SSH_KEY) и MR по снимку конфигурации.
+
+- 🧹 Удалены 8 вложений-сирот от 12.11 (`attachment`, родительские письма удалены) + 8 файлов `data/upload/<id>`; бэкап записей — `data/deleted-orphan-attachments-20261222-110059.json`. Ссылок на них в других таблицах нет (проверено BINARY-сравнением).
+
+- ✅ Проверка end-to-end (hermes, 10:52–10:56 UTC): тестовое письмо `smoke-105149` отправлено через relay `192.168.2.50:2526` → Espo забрал за минуту (UID 666, `created_at 10:53:04`) → n8n поставил «Не требуется» (письмо русское) → TG-уведомление ушло и удалено; тестовое письмо убрано из Espo (физически) и из INBOX (expunge). Финально: INBOX 192, UIDNEXT 667, `lastUID 666`, задание Success.
+
+
+## [2026-12-22] change | eu-exsi: eu-e1c восстановлен и смонтирован на eu-rds-srv как E:
+
+- Диск был инициализирован в Disk Management (GPT перезаписана); таблица восстановлена из реконструкции оригинальных записей (CRC сошлись). C: LBA 239616–627763199, WinRE 627763200–629141503.
+- Восстановлены `$Boot`, `$MFTMirr`, `$UpCase`+`$AttrDef` (из WinRE), `$MFT:$BITMAP`; буква E:; `chkdsk /f` по GUID-пути (25.9 с) починил индексы `$I30`.
+- Итог: E: NTFS 321 ГБ, 133 ГиБ свободно, 149 775 файлов; `ibt_kbl_w.mdf` 76.03 ГиБ, `ibt_doc_w.mdf` 23.91 ГиБ, логи 22.33/1.35, `test.mdf` 7.0 — на месте.
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+
+## [2026-12-22] change | eu-exsi: диск eu-e1c подключён (rec-дескриптор) к eu-rds-srv (ВМ 41), юнит 1
+
+- Создан `[ES-Hetzner-001-nvme1] eu-e1c/eu-e1c-rec.vmdk` → `eu-e1c-flat.vmdk.babyk`; `vmkfstools -e` по полному пути: «Disk chain is consistent».
+- Hot-add к ВМ 41 `eu-rds-srv` (192.168.2.46, poweredOn) через `esxi_disk_tool.py attach` — `success`. ВМ 16 остаётся выключенной.
+- Windows покажет диск как «Not initialized» — InitDisk **не нажимать** (перезапишет резервную GPT).
+- Пока файл держит ВМ, сырой `.babyk` не читается (`Device or resource busy`); MFT и скрипты разбора сохранены в `~/eu-e1c-recovery/`.
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+
+## [2026-12-22] check | eu-exsi: диагностика eu-e1c — восстановимо, окно шифрования ровно 512 МиБ
+
+- Окно Babuk = первые 512 МиБ диска (проверено по магии PE у 116 DLL/EXE); прежний вывод «шифр 22–47% проб» ошибочен — высокий H давали сжатые страницы SQL и архивы.
+- Резервная GPT цела → 4 раздела (ESP 100 МиБ, MSR 16 МиБ, C: ≈299 ГиБ, WinRE 799 МиБ). `$MFT` (170.5 МиБ, 162 656 записей), `$LogFile`, `$Bitmap` — целы; убиты `$Boot`, `$MFTMirr`, `$UpCase`, `$AttrDef`, `$MFT:$BITMAP`, корневой `$INDEX_ALLOC`, `$TxfLog`, ESP.
+- Задето 5 229 мелких файлов (1.03 ГиБ). Базы MSSQL/1С целы: `IBT_KB~1.MDF` 76 ГиБ, `IBT_DO~1.MDF` 24 ГиБ, логи 22.3+1.35 ГиБ, `CAI-IT` 0.76/0.70 ГиБ, `test.mdf` 7 ГиБ.
+- Восстановление не начинали — ждёт согласования владельца. План и цифры — на странице.
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+
+## [2026-12-22] change | eu-exsi: чистка осиротевших папок на nvme1 (8 папок, ~165 ГБ, после Babuk)
+
+- Удалены папки ВМ, отсутствующих в инвентаре: `Exchange Reporter` (90 ГБ), `GC-EU.ca-ibm.org`, `Issue-CA`, `Root-CA` (по 25 ГБ), `CHR-HZ-01`, `CHR-HZ.GW`, `CHR-EU-GW.Router`, `CHR-EU-Hetzner-001` (по 128 МБ) — вместе с `.babyk`-логами и `How To Restore Your Files.txt`.
+- Не трогали: mail-srv1 (`nvme2/Exchange server`), petmap-app, eu-e1c.
+- nvme1: 204.0 → 373.5 ГБ свободно (+169.4 ГБ).
+- Открыто: `.babyk`-оригиналы внутри папок 6 живых ВМ (NGINX, TechBau, hz-db-core, hermes-host2, nginx-pm, Hermes) — ≈630 ГБ, все грузятся с `*-rec.vmdk`.
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+
+## [2026-12-22] change | mail-gw-eu: CHR-исключение для SURBL hashbl map (HTTP 80)
+
+- Ошибки rspamd `error reading http://sa-update.surbl.org/rspamd/surbl-hashbl-map.inc (78.47.239.92:80): Connection timed out` — правило #65 резало исходящий HTTP с 192.168.9.10; сама карта жива (curl с хоста 200, 2882 байта).
+- CHR-HZ-01: address-list `surbl` (`sa-update.surbl.org`, FQDN → 78.47.239.92) + forward **#76** accept tcp `192.168.9.10` → `surbl:80` перед drop #65.
+- Проверено с ВМ: `http://sa-update.surbl.org/rspamd/surbl-hashbl-map.inc` → 200; после restart rspamd — `read map data 2882 bytes`, hyperscan 5 regex, next check 08:04:37 GMT, `error reading` = 0.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-22] change | eu-exsi: удалены ВМ 7 (br-eu.server) и 15 (eu-sg.ca-ibm.org) с зашифрованными дисками
+
+- Решение владельца: диски после Babuk не восстанавливаются → `vim-cmd vmsvc/destroy 7` и `destroy 15`, затем `rm -rf` папок.
+- Файлы: nvme4 `Backup-repository/` (конфиг), nvme3 `Backup-repository/` (диск 200 ГБ + 2 дельты sesparse по 1.3 ГБ), nvme1 `eu-sg/` (50 ГБ `.babyk`). На диски не ссылался ни один `.vmx` хоста.
+- Освободилось: nvme1 +20.3 ГБ, nvme3 +191.6 ГБ. На хосте осталось 16 ВМ.
+- **Страница:** [[entities/94-130-51-150-eu-exsi]].
+
+## [2026-12-21] change | Exchange MAIL-EU: CVE-обзор + блок /Rpc и /API + CSP-митигация OWA
+
+- Статус: WS2022 20348.5622 (Sep26 CU), .NET KB5137287 / System.Web 4.8.4813.0 → NemesIIS (CVE-2026-142748) закрыт, reboot 16.12; CVE-2026-105519 (IIS path equivalence) НЕ закрыт — нужен KB5143584 + reboot; CVE-2026-145693/42897 (OWA XSS) митигирован CSP-правилом EOMT на owa vdir (проверено: `content-security-policy: ; script-src-attr 'none'`).
+- Exchange 15.02.1748.010 = 2019 CU15 RTM (Feb 2025), ESU нет → 38 CVE 2026 не закрыты; рекомендация — Exchange SE/EXO.
+- Заблокированы снаружи через gateway (rewrite 451): `/Rpc/`, `/API/` (внешних запросов 0 за 4 дня по IIS-логам); LAN не затронут. `/EWS/`, `/Microsoft-Server-ActiveSync`, `/owa/`, `/mapi/`, `/Autodiscover/`, `/OAB/` — используются снаружи, оставлены.
+- Бэкапы: owa/Rpc web.config.bak-202612211925; Rest — web.config.bak.
+- **Страница:** [[entities/mail-ca-ibm-org]].
+
+## [2026-12-21] change | Exchange MAIL-EU: /ECP и /PowerShell закрыты снаружи (IIS rewrite + CAR)
+
+- CAR-правило `Block ECP and PowerShell from Internet (via mail-gw-eu)` (prio 1, DenyAccess, EAC+RPS, IP 192.168.9.10) создано; `Test-ClientAccessRule` совпадает для gw, не совпадает для LAN. Но CAR из кэша (до 24 ч / 1 ч) и проверяется после аутентификации → эндпоинты оставались живы (302/401).
+- Мгновенно: IIS URL Rewrite `BlockMailGw` в `FrontEnd\HttpProxy\ecp\web.config` (451) и `FrontEnd\HttpProxy\PowerShell\web.config` (403) по REMOTE_ADDR=192.168.9.10; бэкапы `*.bak-20261221`.
+- Нюанс: Exchange конвертирует 403/404 от rewrite для `/ecp/*` в 302 на logon.aspx; прошли только 418/451 → выбран 451.
+- Проверено: снаружи `/ecp/` 451, `/powershell/` 403; `/owa/` 302, `/EWS` 401, `/mapi` 401, EAS 401, autodiscover 401 — не затронуты; из LAN `/ecp/` 302, `/powershell/` 401.
+- Правило CAR `ECP allow only 192.168.0.0/16 and 10.0.0.0/8` не режет интернет (шлюз 192.168.9.10 входит в 192.168/16).
+- **Страница:** [[entities/mail-ca-ibm-org]] / [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: кнопки «Выпустить»/«Удалить» в списке карантина
+
+- В таблице карантина колонка «Действие»: inline-форма POST (`id`, `q`), кнопки `release` (Выпустить) и `delete` (Удалить, confirm).
+- POST возвращает 303 в `/?q=...` (сохраняет поиск); при ошибке — на `/m/<qid>?q=...`.
+- Проверено: тестовое письмо → в списке кнопки; POST delete `id=08869184BCD&action=delete&q=docusign` → 303 `Location: /quarantine/?q=docusign`; список пуст.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: поиск в интерфейсе карантина
+
+- `app.py` (карантин :8091): GET `/?q=...` — поиск по теме/From/получателю (AND по словам, без регистра), «найдено N из M», кнопка «сбросить»; ссылки на письмо и «Назад» сохраняют `q`; текст порога исправлен на «от 10».
+- Проверено через портал: `?q=docusign` → найдено 1 из 1; `?q=zzzz` → 0, «Ничего не найдено»; `?q=office+test` → 1 из 1; детальная страница `/m/<qid>?q=...` → «Назад к буферу» с `?q=`; тестовое письмо удалено, очередь пуста.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: фильтр rspamd усилен (SPOOF_DMARC, HOLD ≥10, свой recursive DNS)
+
+- Причина: подделка DocuSign (DMARC reject, SPF fail, нет DKIM) прошла с 13.39 при пороге HOLD 15; DNSBL не работали (CHR-DNS = публичный резолвер → Spamhaus/URIBL блокируют → 127.0.0.1), Байес не обучен.
+- Установлен `unbound 1.19.2` на `mail-gw-eu` (127.0.0.1:53, iterator, без IPv6), rspamd переведён на него (`options.inc`: `dns.nameserver=["127.0.0.1:53"]`); CHR #74/#75 — accept udp/tcp 53 от 192.168.9.10.
+- Добавлен композит `SPOOF_DMARC` = `DMARC_POLICY_REJECT & (R_SPF_FAIL | R_DKIM_NA)` +5.0 (`rspamd/local.d/composites.conf`).
+- `postfix/header_checks`: HOLD с 15 → **10** (`score=1[0-9]\.` и т.д.), postfix reload.
+- Проверено: unbound: zen.spamhaus → 127.0.0.2/.4/.10, dbl → 127.0.1.2; rspamc replay IP 92.242.232.19 → SPOOF_DMARC 5.0, RBL_SENDERSCORE_REPUT_0 4.0, score 14.80 (с GPT_HAM −2); сквозной спуф с 94.130.51.161 → score 17.50 → HOLD, тест удалён; queue пуст.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: webmail.interbudmontazh.ch добавлен в SNI-allowlist HAProxy
+
+- `acl sni_ok` += `webmail.interbudmontazh.ch`; конфиг проверен `haproxy -c`, HAProxy перезапущен.
+- Проверено: через прокси с SNI `webmail.interbudmontazh.ch` отдаётся сертификат Exchange (CN=mail.ca-ibm.org) и OWA 200; `evil.example.com` по-прежнему отбивается; `mail.ca-ibm.org` 200.
+- Замечания: в SAN сертификата Exchange этого имени нет (будет ошибка имени у клиента), DNS `webmail.interbudmontazh.ch` указывает на Cloudflare 188.114.96.3/97.3 (проксируется) — для попадания на 94.130.51.188 нужна запись DNS only.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: rspamd снова обновляет карты и ходит в fuzzy (исключения на CHR)
+
+- После переключения NAT в логе rspamd: `IO timeout fuzzy1/2.rspamd.com:11335`, `ssl connect error / Connection timed out` на `maps.rspamd.com:443` — резало правило #65 (исходящие только на Exchange+ollama).
+- CHR-HZ-01: address-list `rspamd-infra` (`maps.rspamd.com`, `fuzzy1.rspamd.com`, `fuzzy2.rspamd.com`, FQDN-резолв); forward #71 accept tcp 443, #72/#73 accept tcp/udp 11335, перед drop #65.
+- Проверено с ВМ: `maps.rspamd.com:443` OPEN (`mime_types.inc.zst` 200), `80.241.57.6/.7:11335` OPEN; после restart rspamd карты считались (`phishing_whitelist.inc.zst` OK).
+- Остаточные сообщения `DNS reply returned 'no error' ... expected no records` — особенность резолвера CHR (DNSBL отдаёт пустой NOERROR вместо NXDOMAIN), на фильтрацию не влияют.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: единый портал http://192.168.9.10:8090/ (один пароль на все UI)
+
+- Новый сервис `mailgw-portal.service` (`/opt/mail-gw/portal/portal.py` + `auth.env` 0600): Basic-авторизация портала (логин любой, пароль из secrets), прокси под префиксами: `/quarantine/`→8091 (Basic), `/rspamd/`→11334 (заголовок `Password`), `/haproxy/`→8404 (Basic monitor), `/logs/`→8405 (Basic monitor).
+- Редиректы 302/303 переписываются (`Location: /` → `/quarantine/`), в HTML абсолютные `href`/`action` → под префикс; ссылка на HAProxy stats в дашборде логов → `/haproxy/`.
+- Проверено: без пароля 401; home 200; quarantine 200; rspamd index/stat/css/actions/history/symbols/maps 200; haproxy 200 + `;csv` 200; logs 200; POST release/delete → 303 `/quarantine/`.
+- Прямые порты 8091/11334/8404/8405 остались как fallback (ссылки на них есть на главной).
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: отдельный ключ Ollama Cloud для GPT-фильтра (модель gpt-oss:20b)
+
+- В `rspamd/local.d/gpt.conf` прописан отдельный ключ Ollama Cloud (хранится в `~/.hermes/secrets/mail-gw-eu.env`), rspamd перезапущен, configtest OK.
+- Проверка: ключ валиден (`/v1/models` → 200, 29 моделей); rspamc на спам-письмо → `GPT_SPAM(3.00){1}` (модель `gpt-oss:20b`), 4,5 с.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] action | mail-gw-eu: Postfix + rspamd + Redis + AI-фильтр (GPT→Ollama Cloud) + карантин UI
+
+- Образы `mail-gw-postfix:latest`, `rspamd/rspamd:3.11.1`, `redis:7-alpine` перенесены с hz-host1 (`docker save | gzip | docker load`, 175 МБ) — pull с ВМ закрыт. Стек `/opt/mail-gw`, compose с 4 сервисами.
+- Postfix: SMTP `192.168.9.10:25`, relay transport → `192.168.2.50:25`, milter 11332, `header_checks` HOLD при `X-Spam-Status` score ≥ 15, карантинный UI `http://192.168.9.10:8091` (пароль `SDHDyRvDP_sapDNvsPcJos5b`).
+- rspamd: actions `reject=null, add_header=6`, controller `192.168.9.10:11334` + `127.0.0.1:11334` (web UI, пароль `1BtEUCTb7qnLKZBUpd3sylti`), Redis 127.0.0.1:6379.
+- GPT-плагин (`rspamd/local.d/gpt.conf`, **без обёртки `gpt {}`** — иначе nested section): Ollama Cloud `https://ollama.com/v1/chat/completions`, model `gpt-oss:20b`, max_tokens 1000, timeout 20, `X-GPT-Reason`; промпт под компанию — в [[entities/mail-gw-eu]]. Ключ пока `OLLAMA_API_KEY` Hermes, отдельный — позже.
+- CHR-HZ-01: `input` #68/#69 DNS от DMZ на 192.168.9.1:53; `forward` #70 accept `192.168.9.10` → address-list `ollama-cloud` (`ollama.com`, DNS-резолв 34.36.133.15):443 (перед drop #65).
+- UI-фикс: release в app.py дополнен `postqueue -f` (письмо уходит сразу, не через queue_run_delay).
+- Проверено: чужой домен 554; своё письмо → Exchange 250; GTUBE milter-reject 5.7.1; SEO-спам: `GPT_SPAM(2.52){0.92}`, итог 14.22 → add_header → доставлено; HOLD (score 15.5) → UI → выпуск → доставлено; очередь пуста.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: HAProxy — SNI-allowlist + лимиты в content + дашборд блокировок
+
+- HAProxy `ft_exchange`: `inspect-delay 5s`, `capture req.ssl_sni`; allowlist SNI: `mail.ca-ibm.org`, `autodiscover.ca-ibm.org`, `webmail.ca-ibm.org`, `mail.interbudmontazh.ch`; чужой SNI → `bad_sni`, без SNI/не-TLS → `no_sni`; лимиты (300 новых/60с, 400 одновременных) перенесены в `tcp-request content` — reject на connection не логируется; `log-format` с `sni=`/`blk=`; лог в stdout + UDP 127.0.0.1:5514.
+- Новый сервис `mailgw-logd.service` (`/opt/mail-gw/logd/logd.py`): приём UDP 5514, `/var/log/mailgw/haproxy-access.log` (20 МБ×2), счётчики, дашборд `http://192.168.9.10:8405/` (Basic auth monitor / см. secrets `mail-gw-eu.env`), `/api/stats`.
+- Проверено: OWA 200 / ActiveSync 401 / Autodiscover 401; bad SNI и IP-без-SNI отбиты и в дашборде; флуд 330 соединений → 330 `rate_limit`.
+- Навык `exchange-server` → `references/external-publishing-hardening.md`: добавлен раздел про SNI-allowlist, лимиты в content и логирование.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | mail-gw-eu: разрешён только DNS на CHR (53) — DNS снова резолвит
+
+- CHR forward: accept udp/tcp `192.168.9.10` → `192.168.9.1:53` (#66, #67), перед drop-правилом 65.
+- CHR input: accept udp/tcp `192.168.9.0/24` dst-port 53 (#68, #69), перед `Drop all not from LAN` — без input-правила запросы к DNS роутера дропались.
+- ВМ: `/etc/netplan/50-cloud-init.yaml` — nameservers `192.168.9.1` вместо `1.1.1.1/9.9.9.9`, `netplan apply`.
+- Проверено: `mail.ca-ibm.org` резолвится (94.130.51.188); внешка (`example.com` https, `1.1.1.1:53`, LAN-хост `:443`) по-прежнему blocked; Exchange 25/443/465/587/993 OPEN; OWA через прокси 200.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] change | CHR-HZ-01: фильтр для mail-gw-eu — исходящие только на Exchange, входящие все
+
+- `chain=forward`: accept src `192.168.9.10` est,related,untracked (61); accept tcp `192.168.9.0/24`→`192.168.2.50` порты `25,443,465,587,993` (62, было только 25,443); drop `192.168.9.0/24`→`192.168.0.0/16` (63, было); accept dst `192.168.9.10` любой (64); drop src `192.168.9.10` всё остальное (65).
+- Бэкап: `/system backup save name=pre-mailgw-filter-20261221`.
+- Проверено с ВМ: Exchange 25/443/993 OPEN; LAN-хост `:443`, DNS `8.8.8.8/1.1.1.1:53`, внешний `:80` — blocked. Через HAProxy: OWA 200, ActiveSync 401, stats UI из LAN ок.
+- ⚠️ DNS с ВМ перестал работать — для rspamd/apt понадобится отдельное правило 53 на `192.168.9.1`/наружу (не добавляли по условию «только Exchange»).
+- NAT 443 владелец переключает сам; 25 — позже по согласованию.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-21] action | mail-gw-eu: развёрнут HAProxy на 443 (SNI-passthrough) + stats UI
+
+- ВМ `mail-gw-eu` (192.168.9.10, DMZ `eu-hetzner-001-DMZ`, eu-exsi) — Ubuntu 24.04.2. Sudo-пароль `cai` из autoinstall 18.12 (`mailgw-eu-2026`, найден в сессии 17.12).
+- Поставлены `docker.io` 29.1.3 и `docker-compose-v2`; стек `/opt/mail-gw` (compose, `haproxy/haproxy.cfg`).
+- HAProxy 2.9-alpine (`user: 0:0` — иначе не биндит 443): `192.168.9.10:443` TCP/SNI-passthrough → `192.168.2.50:443`; stick-table по IP (400 conn / 300 new в 60с); таймауты 30m; health-check `mail-eu` UP.
+- Мониторинг UI: `http://192.168.9.10:8404/` (monitor / см. `~/.hermes/secrets/mail-gw-eu.env`).
+- Проверено: сертификат Exchange `CN=mail.ca-ibm.org` SHA1 `9F:AF:7F:54:…` через прокси; OWA 200; ActiveSync OPTIONS 401 (как напрямую); stats без пароля 401, с паролем 200.
+- Не сделано: Postfix+rspamd, карантин с UI, перенос сервисов с hz-host1 (`:8091` не отвечает); NAT/фильтр на CHR-HZ-01 — после подтверждения владельца.
+- **Страница:** [[entities/mail-gw-eu]].
+
+## [2026-12-20] change | asb-07d: обёртка dmidecode закреплена через dpkg-divert (не слетит при обновлениях/ребутах)
+
+- Обёртка `/usr/bin/env dmidecode`-подмены вынесена и на `/usr/sbin/dmidecode` через `dpkg-divert --local --rename --add /usr/sbin/dmidecode`; оригинал — `/usr/sbin/dmidecode.distrib`. Дубль в `/usr/local/sbin/dmidecode` оставлен.
+- Проверено: `dmidecode -s system-uuid`, `/usr/sbin/dmidecode -s system-uuid`, `PATH=/usr/sbin:/sbin:/bin dmidecode` → синтетический UUID `4b7af5f4-…`; `/usr/sbin/dmidecode.distrib` → `Not Settable`. Veeam после обёртки добавляет asb-07d (подтвердил владелец).
+- Откат: `dpkg-divert --local --rename --remove /usr/sbin/dmidecode && rm -f /usr/local/sbin/dmidecode`.
+- **Страница:** [[entities/192-168-40-9-asb-07d-esxi]].
+## [2026-12-20] change | asb-07d: Veeam не добавлял узел (BIOS UUID «Not Settable») — временная обёртка dmidecode
+
+- **Симптом:** Veeam B&R 13 (plug-in Proxmox VE) → `Failed to parse the Proxmox VE node BIOS ID: Not Settable` (KB4694) при добавлении 192.168.40.9.
+- **Причина:** у DL360 Gen9 не запрограммированы серийник/UUID (`Redfish Systems/1`: UUID 00000000-…, SerialNumber пробелы, SKU пуст; `dmidecode -s system-uuid` → Not Settable; `/sys/class/dmi/id/product_uuid` нет). BIOS P89 2.92.
+- **Обход без ребута (согласовано):** `/usr/local/sbin/dmidecode` — обёртка: `-s system-uuid` → синтетический `4b7af5f4-9efb-4df0-917f-3a590ea31ac3`; в остальных вызовах через `sed` заменяется только `UUID: Not Settable`. Реальный `/usr/sbin/dmidecode` не тронут; откат — удалить файл.
+- **Правильное лечение (потом, с ребутом):** F9 → System Configuration → BIOS/Platform Configuration (RBSU) → Advanced Options → Advanced System ROM Options → Serial Number (+Product ID) → F10; затем по KB4694 пере-добавить узел в Veeam; обёртку при этом удалить.
+- **Страница:** [[entities/192-168-40-9-asb-07d-esxi]].
+## [2026-12-20] change | asb-214: ВМ 101 переименована veeam-repo → asb-veeam-repo
+
+- PVE: `qm set 101 --name asb-veeam-repo`; внутри ВМ `hostnamectl set-hostname asb-veeam-repo.ca-ibm.org`, `/etc/hosts` (`127.0.0.1`/`::1`) поправлен.
+- DNS (оба DC): A-запись `veeam-repo` удалена, добавлена **`asb-veeam-repo.ca-ibm.org` → 192.168.40.72**; старая не резолвится, новая резолвится.
+- IP/доступ не менялись: 192.168.40.72, `veeamrepo`, репозиторий `/mnt/veeam-repo` 24 ТБ на `data`.
+- **Страница:** [[entities/server-asb-214]].
+## [2026-12-20] change | veeam-repo: ВМ перенесена с asb-1xs на asb-214 (VM 101, Rocky 9.9, Hardened Repo)
+
+- Изначально собрана на asb-1xs как ВМ 105 (`veeam-repo`, Rocky Linux 9.9, 8 vCPU/16 ГиБ, scsi0 60G, scsi1 12 ТБ `data-thin`, IP .71→.72), но владелец уточнил: ВМ должна быть на **asb-214**. ВМ 105 остановлена и удалена (`qm destroy 105 --purge`), тома освобождены.
+- Пересобрана на **asb-214 как ВМ 101 `veeam-repo`**: scsi0 60G на `data` (raw, cloud-образ `rocky9.qcow2`, скопирован с asb-1xs), **scsi1 24 000G на `data`** (RAID6 `/mnt/data`), 8 vCPU / 16 ГиБ, OVMF/q35, vmbr0, MAC BC:24:11:F9:F5:3E.
+- Сеть/доступ: **192.168.40.72/24** (gw .254, DNS .2), DNS `veeam-repo.ca-ibm.org` → .72 (оба DC); SSH `veeamrepo` / `VeeamRepo!Asb2026#r4`, `PasswordAuthentication yes`, `PermitRootLogin no`, sudoers `90-veeamrepo` NOPASSWD (добавлены оффлайн через `qemu-nbd`), ключ `root@asb-214`; qemu-ga active.
+- Репозиторий: `/dev/sdb1` GPT XFS (`reflink=1`, UUID `ed4b040d-…`) → `/mnt/veeam-repo` (noatime, fstab), `veeamrepo:veeamrepo 0700`, 24 ТБ. SELinux Enforcing, firewalld нет.
+- ⚠️ `.71` занял `veeam-pve-worker` (ВМ 100 на asb-214, создана Veeam 20.12 08:26) — репозиторий намеренно на `.72`.
+- **Страницы:** [[entities/server-asb-214]], [[entities/192-168-40-8-asb-1xs]].
+## [2026-12-20] change | asb-214: RAID6 27.29 ТБ перенесён из PBS-ВМ на хост — storage `data` (dir, XFS)
+
+- Массив LD2 (RAID6 27.29 ТБ, XFS `PBS-DATA`, UUID `cbb3c9fa-…`) был проброшен в ВМ 200 `pbs-tm-backup1` (PBS-датастор `/mnt/datastore/tm-backup1`). По решению владельца освобождён под хост.
+- `qm shutdown 200` → `qm set 200 --delete scsi1` (конфиг сохранён в `/root/vm200-config-before-detach-scsi1.txt`); на хосте `mount /dev/sdb /mnt/data` (noatime, fstab UUID + `nofail`), `pvesm add dir data --content backup,iso,vztmpl,images,rootdir` → active, 27.3 ТиБ; тест `pvesm alloc/free` OK.
+- ВМ 200 без диска ушла в emergency mode (fstab ждал UUID) — починено оффлайн через `qemu-nbd` (`/dev/nbd0p1`): строка fstab закомментирована, пустой каталог удалён; ВМ снова работает (SSH, :8007). datastore `tm-backup1` в PBS остался неактивным.
+- Остаётся мусор PBS в корне `/mnt/data` (`.chunks` 2.1 МБ/65 538 пустых каталогов, `.lock`, `.gc-status`) — можно снести; 536 ГиБ «занято» в df = метаданные XFS (1.9 % от 28 ТиБ).
+- **Страница:** [[entities/server-asb-214]].
+## [2026-12-19] change | asb-214: включён кэш контроллера P840 для RAID1 (LD1)
+
+- P840 slot 3: Cache 4 ГиБ (battery-backed 3.2), Cache OK, Battery OK, 10 % R / 90 % W. LD2 (RAID6) — `Caching: Enabled` изначально, LD1 (RAID1, ОС) был `Disabled` / `Smart Path`.
+- `ld 1 modify arrayaccelerator=enable` отклонён: «Caching cannot be enabled … SSD Smart Path feature is currently enabled on the array». Сняли Smart Path на **массиве** A (`ssacli ctrl slot=3 array A modify ssdsmartpath=disable`; цель `ld` даёт «target must be an array»), затем включили кэш. Онлайн, без ребута, гости 200/201 живы.
+- Стало: LD1 `Caching: Enabled`, `Controller Cache`; LD2 без изменений. Откат: `ld 1 modify arrayaccelerator=disable` → `array A modify ssdsmartpath=enable`.
+- **Страница:** [[entities/server-asb-214]].
+## [2026-12-19] incident | asb-07d: vmbr0 «односторонний» — L3-адрес от DHCP-клиента ICX6610 на порту 1/3/6
+
+- **Симптом:** `vmbr0` (nic4, 10G SFP+) UP, входящий флуд идёт, но с .9 не пингуются ни шлюз .254, ни .8/.6,
+  ARP-запросы уходят без ответов; на asb-1xs кадров от .9 нет; netns с чистым MAC — тоже.
+- **Корень:** ICX6610 (192.168.50.240, L3) держит DHCP-клиент на всех физических портах; DHCP-сервер
+  `chr-dhcp` (VM 133, плоский VLAN 1) выдал порту `1/3/6` адрес `192.168.30.x dynamic` → порт стал
+  routed: egress хоста забирал L3-стек свитча, в VLAN 1 не бриджевался (BUM-вход при этом шёл).
+- **Сделано:** на ICX `int eth 1/3/6` → `no ip address 192.168.30.81 255.255.255.0` (голое `no ip address`
+  = Incomplete command) → связь вернулась сразу; глобально `ip dhcp-client disable` + `write mem`.
+  На хосте убран временный `vmbr1` (nic0, 192.168.40.150) из `/etc/network/interfaces.d/`, удалены
+  `ip rule 10150` и table 150, отправлен gratuitous ARP для .9 (роутер держал старый MAC nic0).
+- **Проверено:** ping .254/.8/.6/.30.1 с .9; SSH и `https://192.168.40.9:8006` = 200; ВМ .28/.44/.50/.12
+  пингуются с asb-1xs; startup-config свитча без адреса на 1/3/6 и с `ip dhcp-client disable`.
+- Страницы: [[192-168-40-9-asb-07d-esxi]], [[192-168-50-240-icx6610]].
+
+## [2026-12-19] change | asb-214: ВМ 201 asb-veeam — Windows Server 2022 (unattended), под Veeam
+
+- **VM 201 `asb-veeam`** (PVE 9.3.1, хост 192.168.40.7): 4 vCPU / 12 ГиБ / 80 ГиБ `scsi0` virtio-scsi-single (`iothread`), OVMF+efidisk0, `pc-q35-11.1`, тег `veeam`.
+- **ОС:** Windows Server 2022 Standard (Desktop Experience) 10.0.20348, ru-RU, **WORKGROUP** (в домен не вводим), локальный `Администратор` (`Veeam!Asb2026#q7`), GVLK `VMK7H` (активация — позже).
+- **Сеть:** `net0` virtio, **192.168.40.70/24**, gw `192.168.40.254`, DNS `192.168.40.2`/`.44`; RDP 3389, WinRM 5985, ping; `qemu-ga` + VirtIO guest tools; Defender on. DNS: `asb-veeam.ca-ibm.org` (EU-DC1 + asb-dc2).
+- **Как ставили:** ISO с [[entities/server-asb-1xs]] (`ru-windows_server_2022_jan_2025_x64.iso`, index 2; `virtio-win.iso`) → `local:iso` asb-214; `autounattend.xml` + `set-network.ps1` на отдельном CD; DriverPaths `vioscsi`/`NetKVM` 2k22 по буквам D..H; без `<ProductKey>` Server-медиа падает; UEFI-загрузка — `sendkey spc` + `ret` через `qm monitor`.
+- **Снапшот:** `preseed-clean`. Ответный ISO и XML убраны в `/root/answer-build/` (700). Veeam и репозитории ставит владелец.
+- **Страница:** [[entities/server-asb-214]].
+
+## [2026-12-20] action | Массовое восстановление 86 ящиков из OST — завершено (86/86)
+
+- Поток `ost-mailbox-restore/restore_one.py` через systemd `ost-queue.service`: 86 OST обработаны (79 с первого прогона + 7 повтор после фикса XML-парсера).
+- Пропущены 3 без ящика (`m.hojamkuliyeva`, `selbi.gurdjiyeva`, `s.gurdjiyeva-outlook`) и 0-байтовый `m.bilyi@outlook.com`; 4 ящика сделаны ранее.
+- Квоты 86/86 подняты до 5 ГБ (`e.berdiyev` — 10 ГБ).
+- Правки по ходу: путь OST не затирается заменой адресов; `atexec` не ждёт завершения (таймаут 60 с на больших OST); в `api.py` — чистка `&#xN;` перед XML-парсингом (иначе `ET.ParseError`); при повторе `ost.py` пропускается, если `work/ost.json` уже есть.
+- Страница: [[Список восстановления TM из OST]].
+
+## [2026-12-19] action | Бабий: ящик восстановлен из OST потоком ost-mailbox-restore
+
+- Ящик `o.babiy@interbudmontazh.ch` на `ASB-MAIL-SRV` / `Mailbox Database 1111706150` (GUID `6408c00c-3ad7-4b08-a24e-a104338c0a26`).
+- OST `o.babiy@interbudmontazh.ch.ost` (955 МБ): 2 219 записей — Вх. 1 499, Отпр. 678, Удал. 38, Черновики 4. Совпали по Message-ID 2 181; долито 1 письмо; 5 Teams — similar (уже в ящике).
+- Черновики: 29 из Удаленных (`deleted.py`) + 4 из «Черновики» (`restore_drafts.py`) — все проверки True. Итог снимка: 2 441 элемент.
+- Прогон `restore_one.py` (новый скилл `devops/ost-mailbox-restore`), каталог `C:\Windows\Temp\obabiy-191226`. По ходу поправлены: загрузка run-*.cmd, путь к `venvs/ops/bin/python` для atexec, подмена второго OST в `pre.py`.
+- Страница: [[Список восстановления TM из OST]].
+
+## [2026-12-19] skill | ost-mailbox-restore — конвейер восстановления ящика из OST
+
+- Создан скилл `devops/ost-mailbox-restore`: поток OST → MIME → EWS (ost.py → flags/api → pre → batch test/main → сверка), шаблоны run-*.cmd, грабли (пропуск «Ошибки синхронизации»/«Общие данные» в pypff walk, compare similar, квоты, троттлинг).
+- Скрипты: `~/.hermes/skills/devops/ost-mailbox-restore/scripts/` (api, build, write, batch, flags, pre, ost, inventory, check, replace, deleted, listdirs, audit, attcheck) + оркестратор `restore_one.py`.
+
+## [2026-12-19] action | Орлыгина: ящик восстановлен, сверка с OST пройдена
+
+- Ящик `l.orlygina@interbudmontazh.ch` на `ASB-MAIL-SRV` / `Mailbox Database 1111706150` (GUID `2c46ae41-8d74-46de-a8e0-a5eee561a601`), 2133 элемента (на 21.12: 2148 элементов, 1.077 ГБ; Входящие 1018 / 499,6 МБ, LastLogon 21.12 10:48).
+- OST `l.orlygina@ca-ibm.org.ost` (1,34 ГБ): 1683 записи (Вх. 835, Отпр. 815, Архив 31, Удал. 2). Из них 1680 совпали по Message-ID с ящиком, 1 similar (Teams), 2 письма долиты.
+- Конвейер `C:\Windows\Temp\lorlyg-191226` на asb-fs1 (копия tdol); в `ost.py` — безопасный `walk` (пропуск «Ошибки синхронизации»/«Общие данные»).
+- Страница: [[Список восстановления TM из OST]].
+
+## [2026-12-19] action | t.dolinskaya: профиль Outlook пересоздан, почта синхронизируется
+
+- На ПК `00236-OMTS15` (`192.168.30.133`) профиль Outlook и старый OST переименованы в `.ost.pre-reset-20261219-155502` (2,38 ГБ, не удалён). Бэкап реестра профиля: `C:\ProgramData\OutlookProfileBackup\t.dolinskaya-profile-20261219-155502.0.reg`, копия в `~/.hermes/cache/scratch/dol-t.dolinskaya-profile-20261219-155502.reg`.
+- Первопричина: не резолвился `autodiscover.interbudmontazh.ch` (MX домена → `mail.ca-ibm.org`, зоны не было). Добавлена зона `interbudmontazh.ch` на ASB-DC2 + CNAME `autodiscover` → `mail.ca-ibm.org`; на обоих Pi-hole (`40.28`, `40.44`) — `/etc/dnsmasq.d/06-interbudmontazh-ch-zone.conf` с `server=/interbudmontazh.ch/192.168.40.2`.
+- После этого Outlook (16.0.14332) при запуске сам создал профиль `Outlook` и OST `t.dolinskaya@interbudmontazh.ch.ost` — 2,26 ГБ, окно «Входящие».
+- Страница: [[mail-ca-ibm-org]].
+
+## [2026-12-19] action | t.dolinskaya: ящик восстановлен из двух OST (5 305 писем)
+
+- Ящик создан: ASB-MAIL-SRV / Mailbox Database 1111706150, GUID `a863409f-6ce7-4c98-bf08-fdfa6b6f26c4`; адреса в AD (SMTP `t.dolinskaya@interbudmontazh.ch` + smtp `@ca-ibm.org`); квоты 4,5/4,75/5 ГиБ.
+- Импорт: `OST-20261217/t.dolinskaya@interbudmontazh.ch.ost` (2,33 ГБ) → 5 175 (Вх. 3779 / Отпр. 1396); добор `t.dolinskaya@ca-ibm.org.ost` (350 МБ, 07–11.2025) → 130.
+- Итог: Входящие 3 832, Отправленные 1 470, Удалённые 3 = 5 305; 2,328 ГБ.
+- Нюансы: 10 check subject (Exchange декодирует RFC2047/схлопывает пробелы; вложения SHA-256 ok), 3 HTTP 500 (троттлинг ErrorServerBusy), 2 письма без embedded .msg, 4 без SMTP-отправителя → From = self.
+- Среда: `C:\Windows\Temp\tdol-191226` на asb-fs1 (impacket atexec, WinRM 5985 закрыт); OST читался локально на asb-fs1, запись EWS на asb-mail-srv; EU↔TM не гоняли.
+- Страница: [[Список восстановления TM из OST]].
+
+## [2026-12-19] change | tm-host4: доступ по паролю выключен, пароль `cai` ротирован
+
+- **Аудит доступа:** SSH-вход разрешён `cai` (sudo, lxd) и `root` (только ключ); `unms` — группа docker, пароль заблокирован; `PasswordAuthentication yes`, ufw off, fail2ban нет. Успешных входов с RDG `.23` нет (491 неудача 12–14.12), атакующий заходил 15.12 02:07–02:17 паролем `cai` с tm-host3; ключ `vc`, cloudflared и velociraptor на хосте отсутствуют → [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/Аудит доступа tm-host4 — 19.12.2026]].
+- **Сделано:** пароль `cai` ротирован (24 симв., `~/.hermes/secrets/tm-host4-cai.env`, 600); `PasswordAuthentication no` + `KbdInteractiveAuthentication no` в `sshd_config.d/50-cloud-init.conf` (бэкап `.bak-20261219`), `sshd -t` OK, `systemctl reload ssh`; в `authorized_keys` добавлен ключ агента `hermes-agent@mac-roman` (второй после `cai@hermes-eu`).
+- **Зависимости обновлены:** `SUDO_PASSWORD` в `~/.hermes/.env` и `scripts/askpass.sh` (старый пароль там больше не встречается; в `/proc/<pid>/environ` у gateway/dashboard его и не было).
+- **Проверка:** старый пароль → `Permission denied (publickey)`; новый → `sudo -S id` = root; вход по ключу агента OK; effective `passwordauthentication no`.
+- **Осталось:** старый пароль остаётся в `~/.hermes/sessions/*` на хосте (история) и в vault-документах других хостов — проверить, где ещё использовался `cai` (tm-host3, asb-1xs пробовали 16.12), отчёт аудита — [[Инциденты/2026-12-15 Babuk (ca-ibm.org)/Аудит доступа tm-host4 — 19.12.2026]].
+
+## [2026-12-19] action | Восстановление ящиков TM из OST — список и чек-лист
+
+- Создана заметка [[Список восстановления TM из OST]] (Инциденты/Восстановление почты).
+- asb-fs1 `S:\OST-20261217`: 95 файлов, 26,7 ГБ; 39 содержательных (>20 МБ, 25,8 ГБ), 56 малых по 16,8 МБ (не пустые — в пробном 35 писем).
+- Exchange: 183 ящика (14 ASB-MAIL-SRV, 169 MAIL-EU); с OST сопоставлено 87; без OST — 96; OST без ящика — 5 (t.dolinskaya 2,33 ГБ — ящика нет).
+- MoveRequest: 159 (Completed 13, InProgress 2, Queued 144) — решение за владельцем.
+- Эталон m.svobodina ✅ (1 152 элемента); открытые вопросы: MoveRequest, место на ASB, квоты, audit эталона.
+
+## [2026-12-19] change | tm-host4: обновление Hermes 1.0.2 → 1.0.7 доведено до конца
+
+- Код обновился, но system-юниты не перезапустились: gateway крутил старый `750c82d8` (`ImportError: claimed_turn_trace`), dashboard отдавал старую версию.
+- Перегенерирован `hermes-gateway.service` (`gateway restart --system`), рестарт обоих юнитов; дашборду добавлен `RestartPreventExitStatus=78`.
+- Сняты подпорки 09.11: drop-in `10-fix-env.conf` и `VIRTUAL_ENV` дашборда на 3.11-venv; `/usr/local/bin/hermes` → `.hermes/bin/hermes` (Python 3.14.9).
+- Sudoers `hermes-dashboard-restart` (NOPASSWD на restart/show/is-active) — чтобы апдейты впредь завершались сами.
+- Проверено: gateway 1.0.7 / telegram connected, `/api/health` → 1.0.7 @ 364f6582025d, `update --check` up to date.
+- Страница: [[192-168-40-35-tm-host4]].
+
+## [2026-12-19] action | asb-1xs: 12-ТБ диск введён в работу
+
+- `physicaldrive 2I:2:3` (WD Purple WD121PURZ, 12 ТБ, S/N 5QGD3LKF) был Unassigned на P840 → создан `logicaldrive 3` (10.91 ТБ, RAID 0, OK) → `/dev/sdc`.
+- XFS `data12tb`, `/mnt/data12tb`, fstab по UUID `af1c0711-8277-4bc6-90ea-e3af7cde4137` (`noatime,nofail`).
+- В PVE добавлено dir-хранилище `data12tb` (`backup,iso,vztmpl,images,rootdir`), `pvesm status` — active.
+- Тест записи 1 ГБ прошел. RAID 0 — без резервирования.
+- Страница: [[192-168-40-8-asb-1xs]].
+
+## [2026-12-19] action | MAIL-SRV1 выведен из организации Exchange
+
+- Объект сервера и база `Mailbox Database 1780372819` удалены из AD. Пользовательских ящиков на ней не было.
+- Discovery и корневой ящик общих папок `cloud` пересозданы пустыми на `MDB01` (MAIL-EU). Старое содержимое общих папок осталось только на диске выключенной ВМ id 2.
+- Удалены 21 HealthMailbox и attendant `SystemMailbox{6fc428d1-…}`. У 5 учёток без почты снят висящий `msExchHomeServerName`.
+- Живые: MAIL-EU и ASB-MAIL-SRV. Службы IS/Transport на mail-eu Running, Anonymous Relay на MAIL-EU на месте.
+- Снято: DNS A `mail-srv1` и компьютер `CN=MAIL-SRV1,OU=EU,OU=Servers` (удалил владелец; проверено — 0). ВМ id 2 не включалась и не удалялась.
+- Страница: [[mail-ca-ibm-org]].
+
+## [2026-12-19] fix | asb-1xs: гости возвращены на vmbr0, vmbr2 снят
+
+- Временный `vmbr2` (nic3) убран. Аплинк 40-сети — nic3 в `vmbr0`. nic1 из моста вынут (в 40-сеть не ходил; вместе с nic3 дал бы петлю).
+- `vmbr1`: только 40.5 asb-fs1 и 40.40 asb-e1c-srv2. Остальные гости (101, 120, 130, 131, 133 net0) на `vmbr0`.
+- Проверено: шлюз 40.254 с хоста и из 101/102/110; снаружи SMB/RDP/SSH гостей открыты.
+- Страница: [[192-168-40-8-asb-1xs]].
+
 ## [2026-12-18] security | asb-rds-e1c (DMZ, VLAN 101): настройки безопасности удалённого доступа
 
 - **Что записано:** страница [[asb-rds-e1c-remote-access]] — цепочка доступа клиент → CHR-HZ-01 `94.130.51.188:3389` (dst-nat, `src-address-list="White list"`, comment `tm-e1c.ca-ibm.org`) → OSPF/wg-asb.b2 → Router.asb.b2 (`192.168.101.254`) → VLAN 101 → ВМ 102 `192.168.101.10`; firewall Proxmox asb-07d (`cluster.fw` ipset'ы dns/dc/e1c/smb/broker; `102.fw`: `policy_out: DROP`, `ipfilter: 1` → 192.168.101.10, `dhcp: 0`, macfilter, правила OUT по белому списку и IN 3389/ICMP/broker/hermes); mangle `asb-rds-e1c` → `table4-HZ` → `10.10.30.1%wg-hetzner-01`; ICX6610 VLAN 101; проверки и грабли.
@@ -7152,3 +7499,77 @@ AD-запросы — на DC **asb-dc2 = 192.168.40.2** (модуль ActiveDir
 - **Что сделано:** `vlan 101 name VLAN101` + `tagged ethe 1/1/1 to 1/1/48 ethe 1/2/1 to 1/2/10 ethe 1/3/1 to 1/3/8`, `write memory` выполнен («Write startup-config done»).
 - **Проверка:** `show vlan 101` → Tagged 48+10+8 = 66 портов; `show vlan 1` → все 66 портов по-прежнему `DualMode 1` (untagged-бридж не пострадал); `show vlan brief` → VLANs Configured: 1 100 to 101 111 to 118 (11 из 64).
 - **Ссылки:** [[entities/192-168-50-240-icx6610]].
+
+## [2026-12-21] change | Outlook-профиль пересоздан: a.pedorenko (CAI-OMTS3) и t.dolinskaya (00236-OMTS15)
+
+- **a.pedorenko** (`cai-omts3` = 192.168.30.103, SID …-1301): Outlook закрыт (PID 10572), профиль удалён — `HKCU\Software\Microsoft\Office\16.0\Outlook\Profiles\Outlook`, `DefaultProfile` очищен, WMS-ветка пуста; бэкап `C:\Temp\outlook-profile-a.pedorenko-20261221.reg` (109 750 б); OST `a.pedorenko@ca-ibm.org.ost` → `.ost.old-20261221` (5.19 GiB).
+- **t.dolinskaya** (`00236-OMTS15` = 192.168.30.133, SID …-1455): Outlook не запущен; профиль удалён, `DefaultProfile` очищен; бэкап `C:\ProgramData\OutlookProfileBackup\t.dolinskaya-profile-20261221.reg` (71 874 б); OST `t.dolinskaya@interbudmontazh.ch.ost` → `.ost.old-20261221` (2.21 ГБ); прежний `.ost.pre-reset-20261219-155502` (2.33 ГБ) оставлен.
+- **Дальше:** пользователи сами запускают Outlook — новый профиль создаётся автоматически.
+
+## [2026-12-21] change | Outlook-профиль пересоздан: o.babiy (CAI-OMTS17) и l.orlygina (CAI-OMTS14)
+
+- **o.babiy** (`cai-omts17` = 192.168.30.61, SID …-1709): Outlook закрыт (PID 427756), профиль удалён + `DefaultProfile` очищен; бэкап `C:\ProgramData\OutlookProfileBackup\o.babiy-profile-20261221.reg` (87 920 б); OST `o.babiy@interbudmontazh.ch.ost` → `.old-20261221` (0.93 GiB).
+- **l.orlygina** (`cai-omts14` = 192.168.30.66, SID …-1673): Outlook не запущен; профиль удалён + `DefaultProfile` очищен; бэкап `C:\ProgramData\OutlookProfileBackup\l.orlygina-profile-20261221.reg` (93 258 б); OST `l.orlygina@ca-ibm.org.ost` → `.old-20261221` (1.34 GiB).
+- **Поиск ПК:** скан 192.168.30.0/24 по WinRM 5985 + `quser` (123 хоста с 5985) — совпали .61 и .66; `.224/.229` из инвентаризации OST оказались другими пользователями.
+
+## [2026-12-21] change | o.babiy (CAI-OMTS17): профиль Outlook создан заново после перезагрузки
+
+- При первом запуске после удаления профиля — ошибка «Не удается запустить приложение Microsoft Outlook. Невозможно открыть окно Outlook. Сервер недоступен.»
+- Локально: недоделанный профиль `1` (только Account Name), старые `Roaming\Outlook\Outlook.xml/.srs/OutlPrnt`, кэш (`RoamCache`, `Offline Address Books`, `spscoll.dat`), кэш AutoDiscover — всё удалено; профилей 0.
+- Сессия o.babiy висела с 16.11.2026 → перезагрузка ПК (10:39), вход 10:40; Outlook создал профиль `new`, OST `o.babiy@interbudmontazh.ch - new.ost` синхронизируется (16 → 255 МБ за 2 мин).
+- Сервер и сеть были в порядке (порты 443/135 на 40.50, MAPI-тест, autodiscover резолв).
+
+## [2026-12-22] evidence | Артефакты со 138 хостов убраны в \\ASB-FS1\SOFT\IR-15-12-26\hosts, исходники вычищены
+
+- Собрано: **138 хостов, 644 файла, 754 МБ** → `\\ASB-FS1\SOFT\IR-15-12-26\hosts\<HOST>\`
+  (`IR-cleanup`, `_IR_quarantine`, `_IR_evidence`; у `CAI-OBMENKA` ещё `vmdata`/`cloudflared` до чистки).
+  SHA256 — `_SHA256SUMS.txt` (644 строки), сводка — `_SUMMARY.txt`, описание — `hosts\_README.txt`.
+- Метод: FS1 сам забирал robocopy по SMB (`net use \\HOST\C$ /user:CAI\hermes`), т.к. литьём через Mac/шару
+  Defender блокировал (`STATUS_VIRUS_INFECTED`); для записи в шару добавлено исключение Defender на FS1 `S:\IR-15-12-26`.
+  Локальная запись под исключением проходит (проверено `ForceIO.exe`).
+- Сверка «источник ↔ шара» (размер каждого файла) — совпало по всем 138; после этого исходные каталоги удалены
+  (631 файл, 754 МБ, ошибок 0). Два хоста были оффлайн и не обработаны: `CAI-BUH9` (.81), `CAI-UCH4-7` (.115).
+- `CAI-OBMENKA` (была заражена и не чистилась): после копирования удалены `vmdata`/`cloudflared`, затем прогнана
+  `IR-Babuk-Cleanup.ps1` + `IR-Defender-Repair.ps1`: сняты служба Cloudflared, `w3admin`, ключ `vc` из
+  `administrators_authorized_keys`, 5 исключений Defender; Defender восстановлен (AM/AV/RTP/BM/IOAV=True, sig 1.465.93).
+- Со своих серверов (DC2 33 файла, FS1 30, CAI-SOHR2 8, каталоги IRt/IRscan) убраны временные скрипты/логи;
+  со старых доменных ПК (`CAI-BUH1`, `CAI-GIIO7`, `CAI-PTO1`) удалены `IR-*.ps1`.
+- Не собрано: **журналы событий (evtx)** — залочены (`SHARING_VIOLATION`), нужен `wevtutil epl`/VSS на каждом хосте;
+  оценка 60–100 МБ × 138 ≈ 8–12 ГБ. Оставлены: `C:\IRLogs` на DC2 (монитор), исключение Defender на FS1, GPO в SYSVOL.
+
+## [2026-12-22] recheck | Что не перенесено: добор 6 ПК; в шаре 144 хоста / 675 файлов
+
+- Сверка «источник ↔ шара» по всем онлайн-хостам: 138 совпало, **6 ПК не были перенесены** (были оффлайн при сборе):
+  `CAI-ZJBK11`, `CAI-MARK19`, `CAI-UCH2-2`, `CAI-RBU2`, `CAI-MARK4`, `CAI-UCH1` — у них были `IR-cleanup` и `_IR_quarantine`.
+- Добрал их через FS1-pull (30 файлов), сверил и удалил исходники (30 файлов). `CAI-ZJBK11` и `CAI-UCH1` — с карантином `vmdata`.
+- Итог в шаре: **144 хоста, 675 файлов, 754 МБ**; `_SHA256SUMS.txt` (675) и `_SUMMARY.txt` пересчитаны, README обновлён.
+- Остаётся не перенесённым:
+  1) **evtx** — ни с одного хоста (залочены, нужен wevtutil epl/VSS), ~8–12 ГБ;
+  2) нет доступа C$: `CAI-MAIN-B2-TM` (NAS), `DC-1`, `E1C-SRV`, `E1C-RDP`;
+  3) `CAI-BUH9`, `CAI-UCH4-7` — артефакты в шаре есть, но **исходники на хостах не удалены** (были оффлайн при чистке);
+  4) `CAI-BUH5` — артефактов нет.
+- Грабли: проверку 6 хостов сначала прогнал через общее SMB-соединение в пуле потоков → ложные «0 файлов» (impacket не потокобезопасен); перепроверил последовательно.
+
+
+## [2026-12-23] ingest | Остатки работы в `~/Downloads/agent` перенесены в вольт, папка удалена
+
+- **Что было:** в `~/Downloads/agent` (654 МБ) лежали выгрузки и артефакты инцидента Babuk — улики asb-07d и eu-exsi,
+  evtx/реестр asb-nps, образы и конфиги CHR, IOC-файлы, текстовые заметки. Сверены с вольтом пофайлово.
+- **Добавлено в вольт:** [[IR-15-12-26 — опись хостов]] — 189 позиций (7 серверов, 3 гипервизора, 9 EU, 4 старого домена,
+  166 ПК с IP и пометками; из `IR-15-12-26-hosts.txt` 22.12 11:45). Расхождение с [[Пользовательские ПК]] (26 заражённых
+  по логам против 5 в описи) вынесено в предупреждение и «Открыто».
+- **Дополнено:** [[IOC и поиск]] — Linux-сборка tm-backup-1 (TLS- и CA-фингерпринты, SHA256 `ve2.deb`/`cloudflared.deb`,
+  nonce `9oD6+FeaGqs=`, таймлайн 09.16→15.12 03:32, хантинг-команды); [[192-168-2-1-chr-hz-01]] — аудит бэкапа 14.12
+  (бэкап не шифрован и уходит почтой, telnet/ftp/SNMP public); [[192-168-2-37-hz-host1]] — nonce, живое соединение
+  `94.130.51.161:51240 → 162.252.198.27:443`, детали юнита; [[192-168-40-8-asb-1xs]] — ВМ 132 удалена 16.12,
+  CHR.CAPsMAN переехал на asb-07d (ВМ 101), прод-бэкап найден/накатан.
+- **Перенесено (0600):** конфиги и бэкапы RouterOS CHR → `~/.hermes/secrets/chr/` (10 файлов: экспорт/трансфер
+  CHR-HZ-01, bootstrap + draft, export/apply/reconstruct CAPsMAN, прод-бэкап CAPsMAN 08:00:01 md5 `020d5664…`,
+  chr-dhcp-pre-vlan .rsc/.backup, README и аудит). `sr-password-2026-12-15.txt` → `~/.hermes/secrets/sr.txt`,
+  строка в `ROTATION-LOG.md`, статус в [[Ротация паролей — 15.12.2026 (Babuk)]] (✅ 15.12 22:13, вход на MAIL-EU WinRM).
+  `pve-net-apply.sh` → `scripts/pve-net-apply.sh`.
+- **Пути в entities переписаны на эталоны:** `/vmfs/volumes/asb-07d-raid-ssd/_INCIDENT-2026-12-15/`,
+  `/vmfs/volumes/ES-Hetzner-001-nvme3/_INCIDENT-2026-12-15/`, `/srv/s3/asb-nps-files/`, `/root/evidence-2026-12-15`
+  на asb-1xs. Копии паролей в папке совпали md5 с `~/.hermes/secrets/*`.
+- **Удалено:** `~/Downloads/agent` целиком (улики-дубли, выгрузки evtx/реестров, образы CHR `chr-7.24.2/7.25.3`,
+  `capsman-salvage`, `evidence-2026-12-15.tar.gz`). Битых `[[…]]` в папке инцидента — 0.
