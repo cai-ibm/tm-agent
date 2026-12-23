@@ -7573,3 +7573,12 @@ AD-запросы — на DC **asb-dc2 = 192.168.40.2** (модуль ActiveDir
   на asb-1xs. Копии паролей в папке совпали md5 с `~/.hermes/secrets/*`.
 - **Удалено:** `~/Downloads/agent` целиком (улики-дубли, выгрузки evtx/реестров, образы CHR `chr-7.24.2/7.25.3`,
   `capsman-salvage`, `evidence-2026-12-15.tar.gz`). Битых `[[…]]` в папке инцидента — 0.
+
+
+## [2026-12-23] ingest | Новый сервер pve-hz (Hetzner Auction #3134418): Proxmox VE 9.3.1 + ВМ 100 veeam (Windows Server 2022)
+
+- **Что сделано:** сервер выдан в Rescue (Debian 13) 23.12.2026 → `installimage` (Debian 13 trixie + post-install `proxmox9`) → PVE 9.3.1 (ядро 7.0.14-36-pve), RAID1 2×480 SSD (md0 /boot + LVM vg0: root 40G, swap 8G, vz 427G), hostname `pve-hz.cai-ibm.org`.
+- **Сеть:** вручную создан `vmbr0` (публичный IP перенесён с enp0s31f6), внутренний `vmbr1` **192.168.3.0/24** + `dnsmasq` (DHCP .100–200, резервация MAC ВМ → 192.168.3.102, DNS 192.168.3.1 → 185.12.64.1/.2) + NAT `MASQUERADE`; DNAT `168.119.38.246:3389 → 192.168.3.102:3389`. Публичные 1.1.1.1/8.8.8.8 с хоста не отвечают. Подсеть сначала была 10.10.10.0/24 → сменена на 192.168.3.0/24; у Windows остался старый lease → DHCPNAK, вылечено сбросом линка NIC.
+- **ВМ 100 `veeam`:** 4 vCPU/16 ГиБ/200 ГиБ qcow2 (local), SeaBIOS, e1000e→vmbr1, ISO `WinServer2022_EN.iso` (Windows Server 2022 VL-медиа, SHA1 `6d4e63ff…`, Eval-ISO удалён). Windows установлена (hostname `WIN-98FBEE2QMHS`), интернет через NAT работает; Veeam не установлен, RDP выключен, активация за владельцем.
+- **Открыто:** 3389 в firewall Hetzner + включить RDP в Windows; boot order `ide2;sata0` при подключённом ISO; нет бэкапов/мониторинга; tz хоста CET.
+- **Заметки:** [[168-119-38-246-pve-hz]], [[192-168-3-102-veeam-vm100]] — без паролей и ключей; секреты в `~/.hermes/secrets/hetzner-3134418.env` (Mac, 0600).
